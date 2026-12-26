@@ -337,6 +337,83 @@ def test_json_preserves_original_decimal_scale_and_large_integer():
         exact_json_loads(b"{}", max_bytes=1)
 
 
+@pytest.mark.parametrize("value,width", [("a", 1), ("é", 2), ("€", 3), ("𐍈", 4)])
+def test_exact_json_text_budget_counts_utf8_bytes(value, width):
+    payload = '"' + value + '"'
+    assert exact_json_loads(payload, max_bytes=width + 2) == value
+    with pytest.raises(ValueError, match="^JSON message size exceeded$"):
+        exact_json_loads(payload, max_bytes=width + 1)
+
+
+@pytest.mark.parametrize("ascii_hint", [False, True])
+def test_exact_json_text_budget_ignores_subclass_ascii_and_slicing(ascii_hint):
+    class MisleadingText(str):
+        def isascii(self):
+            return ascii_hint
+
+        def __getitem__(self, key):
+            if isinstance(key, slice):
+                return ""
+            return super().__getitem__(key)
+
+    value = "a" * 4094 + "é€𐍈"
+    payload = MisleadingText('"' + value + '"')
+    size = 2 + 4094 + 2 + 3 + 4
+    assert exact_json_loads(payload, max_bytes=size) == value
+    with pytest.raises(ValueError, match="^JSON message size exceeded$"):
+        exact_json_loads(payload, max_bytes=size - 1)
+
+
+@pytest.mark.parametrize("value", ["abc", "é"])
+def test_exact_json_text_budget_ignores_subclass_length_on_refusal(value):
+    class MisleadingText(str):
+        def __len__(self):
+            return 0
+
+        def isascii(self):
+            return True
+
+        def __getitem__(self, key):
+            if isinstance(key, slice):
+                return ""
+            return super().__getitem__(key)
+
+    payload = MisleadingText('"' + value + '"')
+    with pytest.raises(ValueError, match="^JSON message size exceeded$"):
+        exact_json_loads(payload, max_bytes=len(value) + 1)
+
+
+@pytest.mark.parametrize("value", ["\ud800", "\udfff", "\ud800\udfff"])
+def test_exact_json_text_budget_preserves_literal_surrogates(value):
+    payload = '"' + value + '"'
+    size = 2 + 3 * len(value)
+    assert exact_json_loads(payload, max_bytes=size) == value
+    with pytest.raises(ValueError, match="^JSON message size exceeded$"):
+        exact_json_loads(payload, max_bytes=size - 1)
+
+
+@pytest.mark.parametrize("padding", [4094, 4095, 4096])
+@pytest.mark.parametrize("suffix,width", [("é€𐍈", 9), ("\ud800\udfff", 6)])
+def test_exact_json_text_budget_counts_across_chunk_boundary(padding, suffix, width):
+    value = "a" * padding + suffix
+    payload = '"' + value + '"'
+    size = 2 + padding + width
+    assert exact_json_loads(payload, max_bytes=size) == value
+    with pytest.raises(ValueError, match="^JSON message size exceeded$"):
+        exact_json_loads(payload, max_bytes=size - 1)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-32"])
+def test_exact_json_byte_budget_preserves_supported_encodings(encoding):
+    payload = '{"value":"é€𐍈","px":1.2300,"id":9007199254740993}'.encode(encoding)
+    result = exact_json_loads(payload, max_bytes=len(payload))
+    assert result["value"] == "é€𐍈"
+    assert result["px"].as_tuple() == D("1.2300").as_tuple()
+    assert result["id"] == 9007199254740993
+    with pytest.raises(ValueError, match="^JSON message size exceeded$"):
+        exact_json_loads(payload, max_bytes=len(payload) - 1)
+
+
 def test_metadata_versions_are_retained_and_collision_is_transactional():
     catalog = InstrumentCatalog()
     old = synthetic_instrument()
