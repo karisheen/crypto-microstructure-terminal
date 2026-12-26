@@ -30,7 +30,7 @@ export interface Reference {
 export interface Quality {
   lifecycle: string; integrity: string; source_mode: string; recorded_source_mode: string | null;
   reason_codes: string[]; capture_complete: boolean;
-  coverage: { subscribed_depth: string | null; retained_bid_levels: string; retained_ask_levels: string; full_depth: boolean };
+  coverage: { subscribed_depth: string | null; retained_bid_levels: string; retained_ask_levels: string; full_depth: boolean; source_aggregation?: [string, string][] };
 }
 export interface Level { price: DecimalText; quantity: DecimalText }
 export interface Book {
