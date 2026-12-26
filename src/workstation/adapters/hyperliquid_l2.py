@@ -270,6 +270,8 @@ class CompactBookAdapter(HyperliquidAdapter):
     and seed its own reconstruction chain. This is not lossless event flow.
     """
 
+    max_frame_bytes = MAX_ENVELOPE_BYTES
+
     def __init__(self, *, dex: str = ""):
         if dex:
             raise ValueError("compact_depth_requires_default_perpetual")
@@ -301,19 +303,36 @@ class CompactBookAdapter(HyperliquidAdapter):
         self._check(instrument, key)
         return Capabilities(snapshot=True, deltas=True)
 
+    def invalidate_connection(self) -> None:
+        """Retire reconstruction only after the owner has joined decode work.
+
+        Keep binding, connection identity and ordinal high-water marks: clearing
+        the baseline must not grant old input a new connection's authority.
+        """
+        self._acked = False
+        self._depth = None
+
     def new_reducer(
         self, instrument: Instrument, key: SubscriptionKey
     ) -> HyperliquidBookReducer:
-        return HyperliquidBookReducer(
+        capabilities = self.capabilities(instrument, key)
+        binding = instrument, key
+        if self._binding is not None and self._binding != binding:
+            raise ValueError("compact_subscription")
+        reducer = HyperliquidBookReducer(
             instrument,
             key,
-            capabilities=self.capabilities(instrument, key),
+            capabilities=capabilities,
             max_levels=_DEPTH,
             effective_depth=_DEPTH,
             price_validator=validate_price,
             strategy_id=COMPACT_STRATEGY_ID,
             adapter_revision="hyperliquid-compact-l2-v1",
         )
+        self.invalidate_connection()
+        self._binding = binding
+        self._depth = CompactDepth(instrument)
+        return reducer
 
     def decode(
         self, frame: RawFrame, instrument: Instrument, key: SubscriptionKey
@@ -349,7 +368,9 @@ class CompactBookAdapter(HyperliquidAdapter):
                 self._epoch = frame.connection_epoch
                 self._connection = connection
                 self._acked = False
-                self._depth = CompactDepth(instrument)
+                # new_reducer may already have supplied an empty processor.
+                if self._depth is None or self._depth.last_timestamp_ms is not None:
+                    self._depth = CompactDepth(instrument)
             if (
                 self._last_ordinal is not None
                 and frame.ingest_ordinal <= self._last_ordinal
