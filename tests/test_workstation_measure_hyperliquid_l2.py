@@ -5,15 +5,20 @@ from dataclasses import replace
 from decimal import Decimal
 import json
 import threading
+import time
+from types import SimpleNamespace
 from weakref import ref
 
 import pytest
 
+from src.workstation import ingestion
 from src.workstation.book import Level
 from src.workstation.display_profile import DisplayProfile
+from src.workstation.events import BookUpdate
 from tests.test_workstation_display_isolation import (
     isolated_network,  # noqa: F401 -- loopback-only guard for real authored sockets
 )
+from tools import measure_hyperliquid_l2 as measurement
 from tools.display_fixture import AuthoredMarkets
 from tools.measure_hyperliquid_l2 import (
     _Availability,
@@ -44,6 +49,7 @@ def _add(
     now=0,
     epoch=1,
     instrument=_ID,
+    receipt=None,
 ):
     join.add(
         side,
@@ -53,6 +59,7 @@ def _add(
         _levels() if levels is None else levels,
         reconstructed,
         now,
+        **({} if receipt is None else {"receipt": receipt}),
     )
 
 
@@ -381,6 +388,146 @@ def test_completed_tail_stays_censored_after_arrival_ttl_and_finish_repetition()
     _assert_conservation(result)
 
 
+@pytest.mark.parametrize("first_side", [0, 1])
+@pytest.mark.parametrize(
+    "first_receipt,first_process,second_receipt,second_process,expected",
+    [
+        (0, 4, 7, 7, 0),
+        (4, 4, 0, 6, 0),
+        (0, 0, 5, 6, 0),
+        (7, 7, 0, 7, 0),
+        (0, 4, 5, 5, 1),
+        (4, 4, 0, 4, 1),
+    ],
+    ids=[
+        "first-aged-during-queue",
+        "older-receipt-processed-second",
+        "receipts-close-but-first-no-longer-fresh",
+        "reverse-receipts-outside-window",
+        "inclusive-five-second-boundary",
+        "reverse-receipts-both-fresh",
+    ],
+)
+def test_join_uses_receipts_and_both_members_fresh_at_completion(
+    first_side,
+    first_receipt,
+    first_process,
+    second_receipt,
+    second_process,
+    expected,
+):
+    join = _Join(_ID)
+    _add(
+        join,
+        first_side,
+        100,
+        reconstructed=True,
+        receipt=first_receipt * _SECOND,
+        now=first_process * _SECOND,
+    )
+    _add(
+        join,
+        1 - first_side,
+        100,
+        reconstructed=True,
+        receipt=second_receipt * _SECOND,
+        now=second_process * _SECOND,
+    )
+    now = (second_process + 1) * _SECOND
+    _watermark(join, 101, now=now)
+    result = join.finish(now + 1)
+    assert result["diff_equal"] == expected
+    assert result["snapshot_equal"] == result["diff_different"] == 0
+    assert result["unmatched_compact"] == result["unmatched_legacy"] == 2 - expected
+    _assert_conservation(result)
+
+
+@pytest.mark.parametrize("stale_side", [0, 1])
+@pytest.mark.parametrize("stamp", [100, 101, 102], ids=["regression", "tie", "advance"])
+def test_stale_observation_cannot_confirm_or_leave_a_tentative_pair(stale_side, stamp):
+    join = _Join(_ID)
+    _watermark(join, 100)
+    _watermark(join, 101, now=2)
+    assert join.counts["diff_equal"] == 1
+    _add(join, 1 - stale_side, 102, now=6 * _SECOND)
+    _add(join, stale_side, stamp, receipt=0, now=6 * _SECOND + 1)
+    assert join.counts["diff_equal"] == (0 if stamp == 100 else 1)
+    # A later fresh two-sided advance must not resurrect the stale tentative pair.
+    _watermark(join, 103, now=6 * _SECOND + 2)
+    result = join.finish(6 * _SECOND + 3)
+    assert result["diff_equal"] == (0 if stamp == 100 else 1)
+    assert result["ambiguity_retracted"] == int(stamp == 100)
+    _assert_conservation(result)
+
+
+def _depth_levels(bids, asks):
+    return (
+        tuple(Level(Decimal(100 - i), Decimal(1)) for i in range(bids)),
+        tuple(Level(Decimal(101 + i), Decimal(2)) for i in range(asks)),
+    )
+
+
+@pytest.mark.parametrize(
+    "bids,asks", [(19, 20), (20, 19), (20, 20), (21, 20), (20, 21)]
+)
+@pytest.mark.parametrize("reconstructed", [False, True], ids=["snapshot", "diff"])
+def test_full_depth_equality_is_a_subset_not_an_additional_match(
+    bids, asks, reconstructed
+):
+    join = _Join(_ID)
+    levels = _depth_levels(bids, asks)
+    level_refs = tuple(ref(level) for side in levels for level in side)
+    _add(join, 0, 100, levels=levels, reconstructed=reconstructed)
+    _add(join, 1, 100, levels=levels)
+    del levels
+    assert all(level() is None for level in level_refs)
+    _watermark(join, 101)
+    result = join.finish(2)
+    assert result["diff_equal"] == int(reconstructed)
+    assert result["snapshot_equal"] == int(not reconstructed)
+    assert result["diff_equal_20x20"] == int(reconstructed and bids == asks == 20)
+    assert result["unmatched_compact"] == result["unmatched_legacy"] == 1
+    _assert_conservation(result)
+
+
+@pytest.mark.parametrize("short_stream", [0, 1])
+@pytest.mark.parametrize("short_side", [0, 1])
+def test_full_depth_equality_requires_both_sides_on_both_streams(
+    short_stream, short_side
+):
+    join = _Join(_ID)
+    for side in (0, 1):
+        depths = [20, 20]
+        if side == short_stream:
+            depths[short_side] = 19
+        _add(join, side, 100, levels=_depth_levels(*depths), reconstructed=True)
+    _watermark(join, 101)
+    result = join.finish(2)
+    assert result["diff_equal"] == result["diff_equal_20x20"] == 0
+    assert result["diff_different"] == 1
+    _assert_conservation(result)
+
+
+@pytest.mark.parametrize("regressed_side", [0, 1])
+def test_shallow_and_full_depth_matches_retract_once_even_on_stale_regression(
+    regressed_side,
+):
+    join = _Join(_ID)
+    for stamp, depths in ((100, (19, 20)), (101, (20, 20))):
+        for side in (0, 1):
+            _add(join, side, stamp, levels=_depth_levels(*depths), reconstructed=True)
+    _watermark(join, 102)
+    assert join.counts["diff_equal"] == 2
+    assert join.counts["diff_equal_20x20"] == 1
+    _add(join, regressed_side, 100, receipt=0, now=6 * _SECOND)
+    result = join.finish(6 * _SECOND + 1)
+    assert result["diff_equal"] == result["diff_equal_20x20"] == 0
+    assert result["ambiguity_retracted"] == 2
+    assert result["unmatched_compact"] == result["observations_compact"]
+    assert result["unmatched_legacy"] == result["observations_legacy"]
+    _assert_conservation(result)
+
+
 def test_readiness_includes_cold_warmup_and_source_receipt_tail():
     ready = _Availability(0)
     ready.update(2 * _SECOND, _SECOND, 1)
@@ -616,6 +763,302 @@ async def test_scope_rejects_before_acquisition(symbols, seconds):
         await compare(profile, symbols, seconds)
     assert profile.transport.status()["attempts"] == 0
     assert not profile._started
+
+
+def _snapshot_payload(side, stamp=100):
+    snapshot = {
+        "coin": "BTC",
+        "time": stamp,
+        "levels": [
+            [{"px": "100", "sz": "1", "n": 1}],
+            [{"px": "101", "sz": "2", "n": 1}],
+        ],
+    }
+    return json.dumps(
+        {"channel": "l2", "data": {"s": snapshot}}
+        if side == 0
+        else {"channel": "l2Book", "data": snapshot}
+    ).encode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale_side", [0, 1])
+@pytest.mark.parametrize("stale_stamp", [100, 103], ids=["regression", "advance"])
+async def test_processed_preserves_receipts_and_stale_timestamp_evidence(
+    monkeypatch, stale_side, stale_stamp
+):
+    profile = DisplayProfile(("hyperliquid",), _ID, fixture=AuthoredMarkets())
+    try:
+        await profile.start()
+        slot = _Slot(profile, profile.resolve((_ID,))[0])
+        base = slot.start + 1
+        clock = [slot.start]
+        local_clock = SimpleNamespace(
+            monotonic_ns=lambda: clock[0],
+            monotonic=lambda: clock[0] / _SECOND,
+            time_ns=time.time_ns,
+            process_time_ns=time.process_time_ns,
+        )
+        monkeypatch.setattr(measurement, "time", local_clock)
+        monkeypatch.setattr(ingestion, "time", local_clock)
+        for lane in slot.lanes:
+            lane.supervisor._start_epoch(False)
+        compact = slot.lanes[0].supervisor
+        ack = compact.boundary.frame(
+            compact.stream_id,
+            compact.connection_id,
+            compact.epoch,
+            "ws",
+            compact.adapter.ws_endpoint(compact.instrument, compact.key),
+            b'{"channel":"subscriptionResponse","data":{"method":"subscribe",'
+            b'"subscription":{"type":"l2","c":"BTC"}}}',
+        )
+        slot.lanes[0].raw(ack)
+        await compact._process(ack)
+        stale_lane = slot.lanes[stale_side]
+        observed = []
+        callbacks = stale_lane.supervisor.callbacks
+
+        def capture_projection(events, book):
+            if book is not None and any(
+                isinstance(event.payload, BookUpdate) for event in events
+            ):
+                observed[:] = [events, book]
+            callbacks.processed(events, book)
+
+        stale_lane.supervisor.callbacks = replace(
+            callbacks, processed=capture_projection
+        )
+
+        async def process(side, stamp, receipt, now):
+            clock[0] = base + receipt * _SECOND
+            supervisor = slot.lanes[side].supervisor
+            frame = supervisor.boundary.frame(
+                supervisor.stream_id,
+                supervisor.connection_id,
+                supervisor.epoch,
+                "ws",
+                supervisor.adapter.ws_endpoint(supervisor.instrument, supervisor.key),
+                _snapshot_payload(side, stamp),
+            )
+            slot.lanes[side].raw(frame)
+            clock[0] = base + now * _SECOND
+            await supervisor._process(frame)
+
+        await process(0, 100, 0, 4)
+        await process(1, 100, 7, 7)
+        for stamp, now in ((101, 8), (102, 9)):
+            await process(0, stamp, now, now)
+            await process(1, stamp, now, now)
+        assert slot.join.counts["snapshot_equal"] == 1
+        assert all(lane.counters["valid_books"] == 3 for lane in slot.lanes)
+
+        await process(1 - stale_side, 103, 16, 16)
+        events, book = observed
+        update = next(
+            event for event in events if isinstance(event.payload, BookUpdate)
+        )
+        provenance = {
+            "ingest_ordinal": update.ingest_ordinal + 1,
+            "receive_mono_ns": base + 10 * _SECOND,
+            "exchange_event_wall_ns": stale_stamp * 1_000_000,
+        }
+        # The next receipt follows this stream's last receipt at 9s, but waits
+        # until 16s for processing. Its stale timestamp must still be observed.
+        stale_lane.processed(
+            (
+                replace(
+                    update,
+                    **provenance,
+                    process_start_mono_ns=clock[0],
+                    process_end_mono_ns=clock[0],
+                    publish_mono_ns=clock[0],
+                ),
+            ),
+            replace(book, asof=replace(book.asof, **provenance)),
+        )
+        result = slot.join.finish(clock[0])
+        assert result["snapshot_equal"] == int(stale_stamp == 103)
+        assert result["ambiguity_retracted"] == int(stale_stamp == 100)
+        assert result["diff_equal"] == 0
+        _assert_conservation(result)
+    finally:
+        await profile.close()
+
+
+@pytest.mark.asyncio
+async def test_unjoined_http_scope_rejects_before_any_comparison_acquisition():
+    profile = DisplayProfile(("hyperliquid",), _ID, fixture=AuthoredMarkets())
+    try:
+        await profile.start()
+        before = profile.transport.status()
+        with profile.transport.http_scope():
+            with pytest.raises(ValueError, match="comparison_requires_empty_owner"):
+                await compare(profile, ("BTC",), 2)
+        after = profile.transport.status()
+        for name in ("attempts", "subscriptions", "http_requests"):
+            assert after[name] == before[name]
+        assert after["connections"] == after["opening"] == 0
+    finally:
+        await profile.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True], ids=["stopped", "authority-revoked"])
+async def test_synchronous_stop_before_run_never_schedules_stop_ignored_owners(revoked):
+    baseline_tasks = asyncio.all_tasks()
+    profile = DisplayProfile(("hyperliquid",), _ID, fixture=AuthoredMarkets())
+    try:
+        await profile.start()
+        slot = _Slot(profile, profile.resolve((_ID,))[0])
+        if revoked:
+            profile.transport._terminate("closed")
+        else:
+            slot.stop("refused")
+        result = await asyncio.wait_for(slot.run(2), timeout=2)
+        assert result["stop"] == "refused"
+        assert result["measurement_enabled"] == 0
+        assert result["budget_delta"]["attempts"] == 0
+        assert result["retired_supervisors_joined"] == 0
+        assert result["remaining_connections"] == result["remaining_opening"] == 0
+        assert all(not lane.supervisor._running for lane in slot.lanes)
+    finally:
+        await profile.close()
+    assert asyncio.all_tasks() <= baseline_tasks
+
+
+@pytest.mark.asyncio
+async def test_revocation_between_symbols_refuses_before_creating_next_slot(
+    monkeypatch,
+):
+    profile = DisplayProfile(("hyperliquid",), _ID, fixture=AuthoredMarkets())
+    native_refresh = _Slot.refresh_joint
+    native_run = _Slot.run
+    started_symbols = []
+
+    def finish_after_snapshots(slot, now):
+        native_refresh(slot, now)
+        if slot.warm:
+            slot.done.set()
+
+    async def revoke_after_join(slot, seconds):
+        started_symbols.append(slot.join.instrument)
+        result = await native_run(slot, seconds)
+        assert result["stop"] == "complete"
+        profile.transport._terminate("closed")
+        return result
+
+    monkeypatch.setattr(_Slot, "refresh_joint", finish_after_snapshots)
+    monkeypatch.setattr(_Slot, "run", revoke_after_join)
+    try:
+        await profile.start()
+        report = await asyncio.wait_for(compare(profile, ("BTC", "ETH"), 2), timeout=3)
+        assert report["stop"] == "refused"
+        assert report["measurement_enabled"] == 0
+        assert started_symbols == [_ID]
+        assert len(report["slots"]) == 1
+        assert report["slots"][0]["both_snapshots"] == 1
+        assert report["slots"][0]["retired_supervisors_joined"] == 2
+        assert report["remaining_connections"] == report["remaining_opening"] == 0
+        assert profile.transport.status()["attempts"] == 2
+    finally:
+        await profile.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "decode_fault", [True, False], ids=["decode-failure", "authority-revoked-at-cut"]
+)
+async def test_pre_cut_worker_drain_cannot_hide_failure_or_final_revocation(
+    monkeypatch, decode_fault
+):
+    baseline_tasks = asyncio.all_tasks()
+    profile = DisplayProfile(("hyperliquid",), _ID, fixture=AuthoredMarkets())
+    release = threading.Event()
+    worker_finished = threading.Event()
+    try:
+        await profile.start()
+        slot = _Slot(profile, profile.resolve((_ID,))[0])
+        compact = slot.lanes[0].supervisor
+        loop = asyncio.get_running_loop()
+        native_decode = compact._decode_reduce
+        native_stop = compact.request_stop
+
+        def decode_after_cut(frame):
+            # The raw prefix is already counted. End measurement while native
+            # decoding is still owned by the worker, then release only at stop.
+            loop.call_soon_threadsafe(slot.done.set)
+            if not release.wait(2):
+                raise AssertionError("measurement did not stop its decoder")
+            try:
+                assert slot.done.is_set()
+                return native_decode(frame)
+            finally:
+                worker_finished.set()
+
+        def stop_and_release():
+            native_stop()
+            if slot.done.is_set():
+                if not decode_fault:
+                    profile.transport._terminate("closed")
+                release.set()
+
+        monkeypatch.setattr(compact, "_decode_reduce", decode_after_cut)
+        monkeypatch.setattr(compact, "request_stop", stop_and_release)
+
+        for side, lane in enumerate(slot.lanes):
+            supervisor = lane.supervisor
+
+            async def authored_session(supervisor=supervisor, side=side):
+                supervisor._start_epoch(False)
+                if side == 0:
+                    payload = (
+                        b"{"
+                        if decode_fault
+                        else b'{"channel":"subscriptionResponse","data":'
+                        b'{"method":"subscribe","subscription":{"type":"l2","c":"BTC"}}}'
+                    )
+                else:
+                    payload = _snapshot_payload(side)
+                supervisor._receive(
+                    payload,
+                    "ws",
+                    supervisor.adapter.ws_endpoint(
+                        supervisor.instrument, supervisor.key
+                    ),
+                    supervisor.epoch,
+                )
+                if side == 0:
+                    await supervisor._drain_queued()
+                else:
+                    # Its valid pre-cut frame is drained after measurement ends;
+                    # it must not create valid-book, timing or readiness credit.
+                    await supervisor._stop_event.wait()
+
+            monkeypatch.setattr(supervisor, "_ws_session", authored_session)
+
+        result = await asyncio.wait_for(slot.run(2), timeout=3)
+        assert worker_finished.is_set()
+        assert result["stop"] == (
+            "protocol_incompatible" if decode_fault else "refused"
+        )
+        assert result["measurement_enabled"] == 0
+        assert result["compact"]["raw_frames"] == 1
+        assert result["compact"]["decode_faults"] == int(decode_fault)
+        assert result["compact"]["compact_schema"] == int(decode_fault)
+        assert result["legacy"]["raw_frames"] == 1
+        for name in ("compact", "legacy"):
+            lane = result[name]
+            assert lane["valid_books"] == lane["native_transactions"] == 0
+            assert lane["timing_ms"]["processing"]["n"] == 0
+            assert lane["readiness"]["including_cold"]["ready_ms"] == 0
+        assert result["budget_delta"]["attempts"] == 0
+        assert result["retired_supervisors_joined"] == 2
+        assert result["remaining_connections"] == result["remaining_opening"] == 0
+    finally:
+        release.set()
+        await profile.close()
+    assert asyncio.all_tasks() <= baseline_tasks
 
 
 @pytest.mark.asyncio

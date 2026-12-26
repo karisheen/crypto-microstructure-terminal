@@ -28,7 +28,11 @@ from src.workstation.display_profile import (
     _deny_http,
 )
 from src.workstation.events import BookUpdate, Control, Gap, RawFrame, SubscriptionKey
-from src.workstation.ingestion import FeedCallbacks, ProcessingObservation
+from src.workstation.ingestion import (
+    FeedCallbacks,
+    ProcessingObservation,
+    _failure_reason,
+)
 from src.workstation.ownership import join_owned
 from tools.display_fixture import AuthoredMarkets
 
@@ -189,8 +193,9 @@ class _Pair:
 class _Join:
     """Exact-time, same-instrument join, fenced whenever either owner changes epoch.
 
-    Both members must arrive within the TTL. Completed pairs shed their ladders
-    immediately, retaining only one (timestamp, outcome) candidate until BOTH
+    Both source receipts must still be fresh when the second member is processed.
+    Completed pairs shed their ladders immediately, retaining only one
+    (timestamp, outcome, full_depth) candidate until BOTH
     streams advance strictly past its time; waiting for that watermark has no TTL.
     A second completion necessarily confirms the first in monotonic streams.
     The payload-key limit excludes this single payload-free candidate.
@@ -214,6 +219,7 @@ class _Join:
                 "snapshot_equal",
                 "snapshot_different",
                 "diff_equal",
+                "diff_equal_20x20",
                 "diff_different",
                 "observations_compact",
                 "observations_legacy",
@@ -237,6 +243,7 @@ class _Join:
                 "snapshot_equal",
                 "snapshot_different",
                 "diff_equal",
+                "diff_equal_20x20",
                 "diff_different",
             )
         }
@@ -263,7 +270,7 @@ class _Join:
 
     def _censor_candidate(self, reason):
         if self.candidate is not None:
-            stamp, _ = self.candidate
+            stamp, _, _ = self.candidate
             self.candidate = None
             self.floor = max(self.floor, stamp)
             self.counts[reason] += 1
@@ -278,50 +285,98 @@ class _Join:
         self.pending.clear()
 
     def expire(self, now):
-        """Expire only keys still waiting for their second member, not verdicts."""
-        while self.pending:
-            stamp, pair = next(iter(self.pending.items()))
+        """Expire waiting keys, whose receipts need not follow insertion order."""
+        for stamp in tuple(self.pending):
+            pair = self.pending[stamp]
             if now - pair.born <= self.ttl:
-                break
-            self.pending.popitem(last=False)
+                continue
+            del self.pending[stamp]
             self.floor = max(self.floor, stamp)
             self._discard(pair, "expired")
 
-    def add(self, side, instrument, epoch, stamp, levels, reconstructed, now):
+    def add(
+        self,
+        side,
+        instrument,
+        epoch,
+        stamp,
+        levels,
+        reconstructed,
+        now,
+        *,
+        receipt=None,
+    ):
+        if receipt is None:
+            receipt = now
         if instrument != self.instrument or stamp is None:
+            self.clear("ambiguous_excluded")
             self.counts["late_excluded"] += 1
             return
         suffix = "compact" if side == 0 else "legacy"
         self.counts["observations_" + suffix] += 1
         self.fence(side, epoch)
-        self.expire(now)
         watermark = self.watermarks[side]
+        # Uniqueness failures remain evidence even when the receipt is stale or
+        # the timestamp has already fallen below the unmatched-key floor.
         if watermark is not None and stamp < watermark:
             self.poisoned = True
             for name, count in self.epoch_counts.items():
                 self.counts[name] -= count
-                self.counts["ambiguity_retracted"] += count
-                self.counts["unmatched_compact"] += count
-                self.counts["unmatched_legacy"] += count
+                if name != "diff_equal_20x20":
+                    self.counts["ambiguity_retracted"] += count
+                    self.counts["unmatched_compact"] += count
+                    self.counts["unmatched_legacy"] += count
                 self.epoch_counts[name] = 0
             self.clear("ambiguous")
-        # The unmatched-key floor can pass a retained verdict while one stream
-        # waits. A tie must still censor that verdict before rejecting late input.
         if self.candidate is not None and stamp == self.candidate[0]:
             self.counts["ambiguous"] += 1
             self._censor_candidate("ambiguous_excluded")
             self.counts["unmatched_" + suffix] += 1
             return
+        if not receipt <= now <= receipt + self.ttl:
+            self.clear("expired")
+            self.counts["late_excluded"] += 1
+            self.counts["unmatched_" + suffix] += 1
+            return
+        self.expire(now)
         if self.poisoned or stamp <= self.floor:
+            self._censor_candidate("ambiguous_excluded")
             self.counts["late_excluded"] += 1
             self.counts["unmatched_" + suffix] += 1
             return
         pair = self.pending.get(stamp)
+        if pair is not None:
+            # Check the partner at matching time as well as during eviction:
+            # processing order across sockets is not source-receipt order.
+            if not (
+                pair.born <= now <= pair.born + self.ttl
+                and abs(receipt - pair.born) <= self.ttl
+            ):
+                del self.pending[stamp]
+                self.floor = max(self.floor, stamp)
+                self._discard(pair, "expired")
+                self._censor_candidate("expired")
+                self.counts["unmatched_" + suffix] += 1
+                return
+            if pair.sides[side] is not None:
+                pair.ambiguous = True
+                self.counts["ambiguous"] += 1
+                self.counts["unmatched_" + suffix] += 1
+                self._censor_candidate("ambiguous_excluded")
+                return
+            if pair.ambiguous:
+                pair.sides[side] = levels, reconstructed
+                del self.pending[stamp]
+                self.floor = max(self.floor, stamp)
+                self._discard(pair, "ambiguous_excluded")
+                self._censor_candidate("ambiguous_excluded")
+                return
         if pair is None and len(self.pending) == self.limit:
             old_stamp, old = self.pending.popitem(last=False)
             self.floor = max(self.floor, old_stamp)
             self._discard(old, "evicted")
             if stamp <= self.floor:
+                self._censor_candidate("ambiguous_excluded")
                 self.counts["late_excluded"] += 1
                 self.counts["unmatched_" + suffix] += 1
                 return
@@ -332,35 +387,36 @@ class _Join:
             if compact_watermark is not None and legacy_watermark is not None
             else None
         )
-        # Resolve the previous token before this observation can complete a new
-        # pair. Only accepted, strictly later observations on BOTH sides qualify.
+        # Only accepted, unambiguous, strictly later observations on BOTH sides
+        # may resolve a token. Rejected observations above never grant credit.
         if self.candidate is not None and cutoff is not None:
-            timestamp, name = self.candidate
+            timestamp, name, full_depth = self.candidate
             if timestamp < cutoff:
                 self.candidate = None
                 self.floor = max(self.floor, timestamp)
                 self.counts[name] += 1
                 self.epoch_counts[name] += 1
+                if full_depth:
+                    self.counts["diff_equal_20x20"] += 1
+                    self.epoch_counts["diff_equal_20x20"] += 1
         if pair is None:
-            pair = self.pending[stamp] = _Pair(now)
-        if pair.sides[side] is not None:
-            pair.ambiguous = True
-            self.counts["ambiguous"] += 1
-            self.counts["unmatched_" + suffix] += 1
+            pair = self.pending[stamp] = _Pair(receipt)
         else:
-            pair.sides[side] = levels, reconstructed
+            pair.born = min(pair.born, receipt)
+        pair.sides[side] = levels, reconstructed
         self.counts["highwater"] = max(self.counts["highwater"], len(self.pending))
         left, right = pair.sides
         if left is not None and right is not None:
             del self.pending[stamp]
-            if pair.ambiguous:
-                self.floor = max(self.floor, stamp)
-                self._discard(pair, "ambiguous_excluded")
-            else:
-                name = ("diff" if left[1] else "snapshot") + (
-                    "_equal" if left[0] == right[0] else "_different"
-                )
-                self.candidate = stamp, name
+            name = ("diff" if left[1] else "snapshot") + (
+                "_equal" if left[0] == right[0] else "_different"
+            )
+            full_depth = (
+                name == "diff_equal"
+                and len(left[0][0]) == len(left[0][1]) == 20
+                and len(right[0][0]) == len(right[0][1]) == 20
+            )
+            self.candidate = stamp, name, full_depth
         if cutoff is None:
             return
         # Arrival order across the two sockets need not be timestamp order.
@@ -411,6 +467,7 @@ def _owners(profile):
         or (monitor._transition is not None and not monitor._transition.done())
         or profile._closing
         or registry.catalog._discovery_active
+        or profile.transport._http_scopes
     )
 
 
@@ -478,11 +535,17 @@ def _validate(profile, symbols, seconds):
 
 class _ObservedSupervisor(_DisplaySupervisor):
     processing_observer: Callable[[ProcessingObservation], None] | None = None
+    processing_fault_observer: Callable[[RawFrame, str], None] | None = None
 
     async def _process(self, frame: RawFrame) -> None:
         previous = self.last_processing
         try:
             await super()._process(frame)
+        except Exception as exc:
+            fault_observer = self.processing_fault_observer
+            if fault_observer is not None:
+                fault_observer(frame, _failure_reason(exc))
+            raise
         finally:
             observation = self.last_processing
             observer = self.processing_observer
@@ -534,6 +597,7 @@ class _Lane:
         )
         self.previous_levels: tuple[tuple[Level, ...], tuple[Level, ...]] | None = None
         self.last_ordinal = None
+        self.last_raw_ordinal = None
         self.in_gap = False
         self.histograms = {
             name: _Histogram()
@@ -557,6 +621,7 @@ class _Lane:
             return
         self.counters["raw_frames"] += 1
         self.counters["raw_bytes"] += len(frame.payload)
+        self.last_raw_ordinal = frame.ingest_ordinal
         if self.side != 0:
             return
         variant = None
@@ -579,8 +644,21 @@ class _Lane:
         else:
             self.counters["unclassified_envelopes"] += 1
 
-    def fault(self, reason):
-        if self.slot.ending or self.slot.done.is_set():
+    def processing_fault(self, frame, reason):
+        # Required normalization can finish after the measurement cut. Keep only
+        # the ordinal of the measured raw prefix, never its source payloads.
+        if (
+            self.last_raw_ordinal is not None
+            and frame.ingest_ordinal <= self.last_raw_ordinal
+        ):
+            self.slot.guard()
+            after_cut = self.slot.ending or self.slot.done.is_set()
+            self.fault(reason, required=True)
+            if after_cut:
+                self.slot.stop("input_loss")
+
+    def fault(self, reason, *, required=False):
+        if not required and (self.slot.ending or self.slot.done.is_set()):
             return
         if reason.startswith("decode:"):
             self.counters["decode_faults"] += 1
@@ -619,11 +697,19 @@ class _Lane:
             self.slot.stop("refused")
 
     def processed(self, events, book):
-        if self.slot.ending or self.slot.done.is_set():
-            return
         now = time.monotonic_ns()
         self.slot.guard(observe=True)
-        if self.slot.done.is_set():
+        if self.slot.ending or self.slot.done.is_set():
+            for event in events:
+                gap = event.payload
+                if (
+                    isinstance(gap, Gap)
+                    and gap.first_missing_ordinal is not None
+                    and self.last_raw_ordinal is not None
+                    and gap.first_missing_ordinal <= self.last_raw_ordinal
+                ):
+                    self.counters["gaps"] += 1
+                    self.slot.stop("input_loss")
             return
         for event in events:
             if isinstance(event.payload, Gap):
@@ -728,20 +814,19 @@ class _Lane:
                 lane.availability.warm_start(now)
             self.slot.joint.warm_start(now)
         self.slot.refresh_joint(now)
-        if receipt <= now <= receipt + _FRESH_NS:
-            self.slot.join.add(
-                self.side,
-                book.instrument_id,
-                book.connection_epoch,
-                exchange,
-                levels,
-                reconstructed,
-                now,
-            )
-        else:
-            self.slot.join.clear("expired")
+        self.slot.join.add(
+            self.side,
+            book.instrument_id,
+            book.connection_epoch,
+            exchange,
+            levels,
+            reconstructed,
+            now,
+            receipt=receipt,
+        )
 
     def observe_processing(self, observation: ProcessingObservation) -> None:
+        self.slot.guard()
         if self.slot.ending or self.slot.done.is_set():
             return
         self.counters["native_transactions"] += 1
@@ -786,10 +871,11 @@ class _Slot:
         self.joint = _Availability(self.start)
         self.warm = self.ending = False
         self.reason = "complete"
-        self.stopped_at = None
+        self.stopped_at = self.deadline = self.cut_attempts = None
         self.done = asyncio.Event()
         self.guard_handle = None
         self.connection_highwater = self.opening_highwater = 0
+        self.started_owners = 0
         self.initial_budget = profile.transport.status()
         self.cpu, self.rss = _resource()
         key = SubscriptionKey.for_instrument(instrument, channel="book", depth=20)
@@ -826,6 +912,7 @@ class _Slot:
             )
             # last_processing is assigned after the processed callback.
             lane.supervisor.processing_observer = lane.observe_processing
+            lane.supervisor.processing_fault_observer = lane.processing_fault
 
     def refresh_joint(self, now):
         if all(
@@ -840,22 +927,29 @@ class _Slot:
         else:
             self.joint.invalidate(now)
 
-    def stop(self, reason):
+    def stop(self, reason) -> int:
         if self.reason == "complete":
             self.reason = reason
-            self.stopped_at = time.monotonic_ns()
-            if reason != "cancelled":
+        if self.stopped_at is None:
+            now = time.monotonic_ns()
+            self.stopped_at = (
+                min(now, self.deadline) if self.deadline is not None else now
+            )
+            self.cut_attempts = self.profile.transport.status()["attempts"]
+            if reason not in ("cancelled", "complete"):
                 for lane in self.lanes:
                     lane.availability.invalidate(self.stopped_at)
                 self.joint.invalidate(self.stopped_at)
         self.done.set()
         for lane in self.lanes:
             lane.supervisor.request_stop()
+        return self.stopped_at
 
-    def guard(self, *, observe=False):
-        if self.ending or self.done.is_set():
+    def guard(self, *, observe=False, final=False, budget=None):
+        if not final and (self.ending or self.done.is_set()):
             return
-        budget = self.profile.transport.status()
+        if budget is None:
+            budget = self.profile.transport.status()
         epochs = sum(lane.supervisor.epoch for lane in self.lanes)
         # Subscription charges include heartbeats and every other outgoing
         # message; only connection attempts are bounded by owned epochs.
@@ -870,10 +964,24 @@ class _Slot:
             or budget["connections"] + budget["opening"] > 2
             or budget["http_requests"] != self.initial_budget["http_requests"]
             or budget["attempts"] - self.initial_budget["attempts"] > epochs
+            or (
+                final
+                and (
+                    budget["connections"]
+                    or budget["opening"]
+                    or budget["attempts"] != self.cut_attempts
+                )
+            )
         ):
             self.stop("contaminated")
         elif self.profile.denial_reason("hyperliquid", budget=budget):
             self.stop("refused")
+        elif (
+            not final
+            and self.deadline is not None
+            and time.monotonic_ns() >= self.deadline
+        ):
+            self.stop("complete")
 
     def watch(self):
         # This timer only revokes ownership; metrics are transaction-driven and
@@ -882,22 +990,35 @@ class _Slot:
         if not self.done.is_set() and not self.ending:
             self.guard_handle = asyncio.get_running_loop().call_later(0.1, self.watch)
 
+    async def _run_lane(self, lane):
+        # A synchronous stop can precede this task's first turn; the production
+        # supervisor intentionally ignores request_stop() before it is running.
+        self.guard()
+        if not self.ending and not self.done.is_set():
+            self.started_owners += 1
+            await lane.supervisor.run()
+
     async def run(self, seconds):
+        self.deadline = self.start + int(seconds * 1e9)
+        self.watch()
         # Shared dial pacing serializes opens. Give the incumbent first access
         # so startup time cannot manufacture a compact readiness advantage.
-        tasks = [
-            asyncio.create_task(lane.supervisor.run()) for lane in reversed(self.lanes)
-        ]
+        tasks = (
+            [asyncio.create_task(self._run_lane(lane)) for lane in reversed(self.lanes)]
+            if not self.done.is_set()
+            else []
+        )
         for task in tasks:
             task.add_done_callback(
                 lambda completed: (
-                    self.stop("owner_stopped") if not self.ending else None
+                    self.stop("owner_stopped")
+                    if not self.ending and not self.done.is_set()
+                    else None
                 )
             )
-        self.watch()
         try:
             async with asyncio.timeout(
-                max(0, seconds - (time.monotonic_ns() - self.start) / 1e9)
+                max(0, (self.deadline - time.monotonic_ns()) / 1e9)
             ):
                 await self.done.wait()
         except TimeoutError:
@@ -905,14 +1026,10 @@ class _Slot:
         except asyncio.CancelledError:
             self.stop("cancelled")
         finally:
-            end = (
-                self.stopped_at if self.stopped_at is not None else time.monotonic_ns()
-            )
+            end = self.stop("complete")
             self.ending = True
             if self.guard_handle is not None:
                 self.guard_handle.cancel()
-            for lane in self.lanes:
-                lane.supervisor.request_stop()
             joining = asyncio.gather(*tasks, return_exceptions=True)
             try:
                 await join_owned(joining)
@@ -925,6 +1042,7 @@ class _Slot:
             ):
                 self.reason = "owner_failed"
             final_budget = self.profile.transport.status()
+            self.guard(final=True, budget=final_budget)
         cpu, rss = _resource()
         result = {
             "stop": self.reason,
@@ -944,7 +1062,7 @@ class _Slot:
             "observed_opening_highwater": self.opening_highwater,
             "remaining_connections": final_budget["connections"],
             "remaining_opening": final_budget["opening"],
-            "retired_supervisors_joined": sum(task.done() for task in tasks),
+            "retired_supervisors_joined": self.started_owners,
             "cpu_process_ms": (cpu - self.cpu) / 1e6,
             "rss_process_highwater_bytes": rss,
             "rss_process_highwater_growth_bytes": max(0, rss - self.rss),
@@ -952,6 +1070,7 @@ class _Slot:
         for lane in self.lanes:
             lane.supervisor.callbacks = FeedCallbacks()
             lane.supervisor.processing_observer = None
+            lane.supervisor.processing_fault_observer = None
         return result
 
 
@@ -981,7 +1100,10 @@ async def compare(
     }
     try:
         for symbol, instrument in zip(symbols, instruments):
-            if _owners(profile):
+            if profile.denial_reason("hyperliquid"):
+                report["stop"] = "refused"
+                break
+            if _owners(profile) or profile._lifecycle.locked():
                 report["stop"] = "contaminated"
                 break
             remaining = min(
@@ -998,9 +1120,13 @@ async def compare(
                 break
     finally:
         _ACTIVE.discard(profile)
-    report["measurement_enabled"] = int(report["stop"] == "complete")
     report["elapsed_ms"] = (time.monotonic() - started) * 1000
     budget = profile.transport.status()
+    if report["stop"] == "complete" and profile.denial_reason(
+        "hyperliquid", budget=budget
+    ):
+        report["stop"] = "refused"
+    report["measurement_enabled"] = int(report["stop"] == "complete")
     report["remaining_connections"] = budget["connections"]
     report["remaining_opening"] = budget["opening"]
     return report
