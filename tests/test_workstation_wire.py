@@ -46,6 +46,19 @@ def test_decimal_subclass_text_cannot_change_authoritative_wire_value():
     )
 
 
+@pytest.mark.parametrize("encoding", [None, "utf-8", "utf-16", "utf-32"])
+def test_wire_envelope_budget_counts_bytes_without_changing_values(encoding):
+    text = '{"schema_version":1,"value":["é€𐍈","1.2300","9007199254740993"]}'
+    payload = text if encoding is None else text.encode(encoding)
+    size = len(text.encode("utf-8")) if encoding is None else len(payload)
+    restored = loads(payload, tuple[str, Decimal, int], max_bytes=size)
+    assert restored[0] == "é€𐍈"
+    assert restored[1].as_tuple() == Decimal("1.2300").as_tuple()
+    assert restored[2] == 9007199254740993
+    with pytest.raises(ValueError, match="^JSON message size exceeded$"):
+        loads(payload, tuple[str, Decimal, int], max_bytes=size - 1)
+
+
 def test_wire_output_mutation_cannot_corrupt_later_publication():
     level = Level(Decimal("1.00"), Decimal("2.00"))
     first = to_wire(level, canonical=False)

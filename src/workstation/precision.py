@@ -126,8 +126,20 @@ def choice(value: str, allowed: tuple[str, ...], name: str) -> None:
 
 
 def exact_json_loads(payload: bytes | str, *, max_bytes: int = MAX_MARKET_DATA_BYTES):
-    if not isinstance(payload, (bytes, str)) or len(payload) > max_bytes:
+    if not isinstance(payload, (bytes, str)):
         raise ValueError("JSON message size exceeded")
+    length = str.__len__(payload) if isinstance(payload, str) else len(payload)
+    if length > max_bytes:
+        raise ValueError("JSON message size exceeded")
+    if isinstance(payload, str) and not str.isascii(payload):
+        byte_count = length
+        # Count only UTF-8 overhead in bounded chunks; text may contain surrogates.
+        for start in range(0, length, 4096):
+            chunk = str.__getitem__(payload, slice(start, start + 4096))
+            encoded_length = len(chunk.encode("utf-8", errors="surrogatepass"))
+            byte_count += encoded_length - len(chunk)
+            if byte_count > max_bytes:
+                raise ValueError("JSON message size exceeded")
 
     def reject_constant(value):
         raise ValueError(f"nonfinite JSON number: {value}")
