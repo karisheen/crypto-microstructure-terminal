@@ -50,6 +50,7 @@ BUILDER_SPECIFICATION_SOURCE = (
 )
 MONETARY_RULE_REVISION = "hyperliquid-denomination-v2"
 FUNDING_INTERVAL_NS = 3_600_000_000_000
+COMPACT_STRATEGY_ID = "hyperliquid-compact-l2-v1"
 _CHANNELS = {
     "book": "l2Book",
     "trades": "trades",
@@ -135,6 +136,19 @@ class HyperliquidBookReducer(BookReducer):
 
     def reset(self, epoch: int, segment_id: SegmentId) -> None:
         super().reset(epoch, segment_id)
+        if self.strategy_id == COMPACT_STRATEGY_ID:
+            self.quality = replace(
+                self.quality,
+                source_mode="ws_delta",
+                coverage=Coverage(
+                    subscribed_depth=20,
+                    source_aggregation=(
+                        ("feed", "l2"),
+                        ("order_counts", "unavailable"),
+                    ),
+                ),
+            )
+            return
         depth, options = _book_options(self.key)
         aggregation = dict(self.key.aggregation)
         aggregation.setdefault("fast", "false")

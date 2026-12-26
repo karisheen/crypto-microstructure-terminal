@@ -38,11 +38,166 @@ from src.workstation.transport import fetch_public
         "X-Private-Token",
     ],
 )
-def test_private_headers_are_rejected(header):
+@pytest.mark.parametrize("method", ("GET", "WS"))
+def test_private_headers_are_rejected(header, method):
     with pytest.raises(ValueError):
         TransportRequest(
-            "GET", "https://public.example/data", headers=((header, "secret"),)
+            method,
+            "https://public.example/data"
+            if method == "GET"
+            else "wss://api.hyperliquid.xyz/ws",
+            None
+            if method == "GET"
+            else b'{"method":"subscribe","subscription":{"type":"l2","c":"BTC"}}',
+            headers=((header, "secret"),),
         )
+
+
+@pytest.mark.parametrize("symbol", ("B", "BTC", "kPEPE", "0", "A" * 256))
+def test_compact_depth_request_preserves_exact_public_payload(symbol):
+    body = json.dumps(
+        {"method": "subscribe", "subscription": {"type": "l2", "c": symbol}}
+    ).encode()
+    request = TransportRequest("WS", "wss://api.hyperliquid.xyz/ws", body)
+    assert request.endpoint_id == "wss://api.hyperliquid.xyz/ws"
+    assert request.body is body
+    assert request.headers == ()
+
+
+@pytest.mark.parametrize(
+    "method,endpoint",
+    (
+        ("GET", "https://api.hyperliquid.xyz/ws"),
+        ("POST", "https://api.hyperliquid.xyz/ws"),
+        ("POST", "https://api.hyperliquid.xyz/info"),
+        ("POST", "wss://api.hyperliquid.xyz/ws"),
+        ("PUT", "https://api.hyperliquid.xyz/ws"),
+        ("WS", "https://api.hyperliquid.xyz/ws"),
+        ("WS", "ws://api.hyperliquid.xyz/ws"),
+        ("WS", "wss://public.example/ws"),
+        ("WS", "wss://api.hyperliquid-testnet.xyz/ws"),
+        ("WS", "wss://api.hyperliquid.xyz.evil.example/ws"),
+        ("WS", "wss://api.hyperliquid.xyz:443/ws"),
+        ("WS", "wss://API.hyperliquid.xyz/ws"),
+        ("WS", "wss://api.hyperliquid.xyz./ws"),
+        ("WS", "wss://api.hyperliquid.xyz/ws/"),
+        ("WS", "wss://api.hyperliquid.xyz/%77s"),
+        ("WS", "wss://api.hyperliquid.xyz/info"),
+        ("WS", "wss://api.hyperliquid.xyz/ws?"),
+        ("WS", "wss://api.hyperliquid.xyz/ws?symbol=BTC"),
+        ("WS", "wss://api.hyperliquid.xyz/ws#fragment"),
+        ("WS", "wss://user:secret@api.hyperliquid.xyz/ws"),
+        ("WS", "wss://api.hyperliquid.xyz@public.example/ws"),
+    ),
+)
+def test_compact_depth_exception_cannot_substitute_transport_or_uri(method, endpoint):
+    body = b'{"method":"subscribe","subscription":{"type":"l2","c":"BTC"}}'
+    with pytest.raises(ValueError):
+        TransportRequest(method, endpoint, body)
+
+
+@pytest.mark.parametrize(
+    "operation", ("unsubscribe", "ping", "pong", "SUBSCRIBE", "order", None, [])
+)
+def test_compact_depth_only_allows_exact_subscribe(operation):
+    body = {"method": operation, "subscription": {"type": "l2", "c": "BTC"}}
+    with pytest.raises(ValueError):
+        TransportRequest(
+            "WS", "wss://api.hyperliquid.xyz/ws", json.dumps(body).encode()
+        )
+
+
+@pytest.mark.parametrize(
+    "symbol",
+    (
+        "",
+        "A" * 257,
+        "@107",
+        "xyz:BTC",
+        "BTC/USD",
+        "BTC-USDC",
+        "BTC_USDC",
+        " BTC",
+        "BTC\n",
+        "BТC",
+        "%42TC",
+        "BTC?token=secret",
+        None,
+        True,
+        123,
+        [],
+        {"symbol": "BTC"},
+    ),
+)
+def test_compact_depth_rejects_nondefault_or_malformed_symbols(symbol):
+    body = {"method": "subscribe", "subscription": {"type": "l2", "c": symbol}}
+    with pytest.raises(ValueError):
+        TransportRequest(
+            "WS", "wss://api.hyperliquid.xyz/ws", json.dumps(body).encode()
+        )
+
+
+@pytest.mark.parametrize("location", ("request", "subscription"))
+@pytest.mark.parametrize("value", (None, "secret", {"type": "l2", "c": "BTC"}))
+@pytest.mark.parametrize(
+    "field",
+    (
+        "s",
+        "m",
+        "nSigFigs",
+        "mantissa",
+        "fast",
+        "dex",
+        "coin",
+        "params",
+        "user",
+        "api_key",
+        "apiKey",
+        "token",
+        "jwt",
+        "signature",
+        "password",
+    ),
+)
+def test_compact_depth_rejects_all_extra_options_and_credentials(
+    location, field, value
+):
+    body = {"method": "subscribe", "subscription": {"type": "l2", "c": "BTC"}}
+    target = body if location == "request" else body["subscription"]
+    target[field] = value
+    with pytest.raises(ValueError):
+        TransportRequest(
+            "WS", "wss://api.hyperliquid.xyz/ws", json.dumps(body).encode()
+        )
+
+
+@pytest.mark.parametrize(
+    "body",
+    (
+        None,
+        [],
+        "l2",
+        {"subscription": {"type": "l2", "c": "BTC"}},
+        {"method": "subscribe", "subscription": {"type": "l2"}},
+        {"method": "subscribe", "subscription": {"c": "BTC"}},
+        {"method": "subscribe", "subscription": [{"type": "l2", "c": "BTC"}]},
+        {"method": "subscribe", "subscription": {"type": ["l2"], "c": "BTC"}},
+        {"method": "subscribe", "params": {"type": "l2", "c": "BTC"}},
+        {"type": "l2"},
+        {"type": "l2Book", "c": "BTC"},
+        {"method": "subscribe", "subscription": {"type": "l2", "coin": "BTC"}},
+        {
+            "method": "subscribe",
+            "subscription": {"type": "l2Book", "coin": "BTC", "c": "BTC"},
+        },
+    ),
+)
+@pytest.mark.parametrize(
+    "endpoint", ("wss://api.hyperliquid.xyz/ws", "wss://public.example/ws")
+)
+def test_compact_depth_does_not_widen_general_body_fields_or_types(body, endpoint):
+    with pytest.raises(ValueError):
+        TransportRequest("WS", endpoint, json.dumps(body).encode())
 
 
 @pytest.mark.parametrize(

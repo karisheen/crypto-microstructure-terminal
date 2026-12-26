@@ -1,9 +1,11 @@
 """Exact authored native listings and bounded quote ownership; no provider inputs."""
 
 import asyncio
+import base64
 from dataclasses import replace
 from decimal import Decimal
 import json
+import zlib
 
 import pytest
 
@@ -206,6 +208,162 @@ async def test_hype_native_quote_context_depth_tape_reference_and_candles(identi
         for price in values.values():
             validate_price(instrument, price)
         assert Decimal(candle["volume"]) >= 0
+
+
+@pytest.mark.asyncio
+async def test_authored_compact_depth_matches_independently_observed_snapshots():
+    fixture = AuthoredMarkets()
+    instrument = fixture.instruments[PERPETUAL]
+    instruments = {instrument.native_symbol: instrument}
+    request = {
+        "method": "subscribe",
+        "subscription": {"type": "l2", "c": instrument.native_symbol},
+    }
+    messages = _Messages()
+    market = _Market(messages, "hyperliquid", instruments)
+    # An idle authored connection never chooses or starts this feed itself.
+    await market.publish(AUTHORED_NS)
+    assert messages.values == []
+    await market.request(json.dumps(request))
+    assert [json.loads(payload) for payload in messages.values] == [
+        {"channel": "subscriptionResponse", "data": request}
+    ]
+    messages.values.clear()
+
+    # Observe the existing full-snapshot lane independently of compact decoding.
+    adapter = HyperliquidAdapter()
+    key = SubscriptionKey.for_instrument(instrument, channel="book")
+    for subscription in adapter.subscription_requests(instrument, key):
+        assert json.loads(subscription.body)["subscription"] == {
+            "type": "l2Book",
+            "coin": instrument.native_symbol,
+        }
+        await market.request(subscription.body)
+    messages.values.clear()
+    previous = ([], [])
+    stamps = []
+    removed = replaced = inserted = False
+    first_snapshot = None
+    for index in range(17):
+        ns = AUTHORED_NS + index * 7_000_000_000
+        await market.publish(ns)
+        frames = [json.loads(payload) for payload in messages.values]
+        messages.values.clear()
+        full = next(frame["data"] for frame in frames if frame["channel"] == "l2Book")
+        compact = next(frame["data"] for frame in frames if frame["channel"] == "l2")
+        expected = tuple(
+            [(Decimal(row["px"]), Decimal(row["sz"])) for row in side]
+            for side in full["levels"]
+        )
+        assert all(len(side) == 20 for side in expected)
+        if index == 0:
+            assert set(compact) == {"s"}
+            assert compact["s"] == full
+            first_snapshot = compact
+            current = expected
+            stamp = compact["s"]["time"]
+        else:
+            variant = "u" if index % 2 else "c"
+            assert set(compact) == {variant}
+            if variant == "c":
+                compressed = base64.b64decode(compact["c"], validate=True)
+                inflater = zlib.decompressobj(wbits=-15)
+                inflated = inflater.decompress(compressed) + inflater.flush()
+                assert inflater.eof and not inflater.unused_data
+                diff = json.loads(inflated)
+            else:
+                diff = compact["u"]
+            assert set(diff) == {"c", "t", "r", "l"}
+            assert diff["c"] == instrument.native_symbol
+            assert len(diff["r"]) == len(diff["l"]) == 2
+            current = []
+            for side, before in enumerate(previous):
+                removals = diff["r"][side]
+                assert len(set(removals)) == len(removals)
+                assert all(type(i) is int and 0 <= i < len(before) for i in removals)
+                removed |= bool(removals)
+                remaining = {
+                    price: size
+                    for position, (price, size) in enumerate(before)
+                    if position not in removals
+                }
+                for row in diff["l"][side]:
+                    assert set(row) == {"p", "s"}
+                    price, size = Decimal(row["p"]), Decimal(row["s"])
+                    assert size > 0
+                    replaced |= price in remaining
+                    inserted |= price not in remaining
+                    remaining[price] = size
+                current.append(sorted(remaining.items(), reverse=side == 0))
+            current = tuple(current)
+            stamp = diff["t"]
+        assert current == expected
+        assert stamp == full["time"] == ns // 1_000_000
+        stamps.append(stamp)
+        previous = current
+    assert removed and replaced and inserted
+    assert all(left < right for left, right in zip(stamps, stamps[1:]))
+
+    # A fresh connection resets the baseline and compression phase.
+    messages.values.clear()
+    reconnected = _Market(messages, "hyperliquid", instruments)
+    await reconnected.request(json.dumps(request))
+    messages.values.clear()
+    await reconnected.publish(AUTHORED_NS)
+    assert json.loads(messages.values.pop()) == {
+        "channel": "l2",
+        "data": first_snapshot,
+    }
+    await reconnected.publish(AUTHORED_NS)
+    repeated = json.loads(messages.values.pop())["data"]
+    assert set(repeated) == {"u"}
+    assert repeated["u"] == {
+        "c": instrument.native_symbol,
+        "t": AUTHORED_NS // 1_000_000 + 1,
+        "r": [[], []],
+        "l": [[], []],
+    }
+    await reconnected.publish(AUTHORED_NS - 1)
+    backwards = json.loads(messages.values.pop())["data"]
+    assert set(backwards) == {"c"}
+    diff = json.loads(zlib.decompress(base64.b64decode(backwards["c"]), wbits=-15))
+    assert diff["t"] == AUTHORED_NS // 1_000_000 + 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "subscription",
+    (
+        {"type": "l2", "c": "HYPE", "s": None},
+        {"type": "l2", "c": "HYPE", "m": 1},
+        {"type": "l2", "c": "HYPE", "fast": False},
+        {"type": "l2", "c": "HYPE", "coin": "HYPE"},
+        {"type": "l2", "c": "HYPE", "params": {"user": "secret"}},
+        {"type": "l2", "c": "@107"},
+        {"type": "l2", "c": "xyz:HYPE"},
+        {"type": "l2", "c": "UNKNOWN"},
+        {"type": "l2", "c": None},
+        {"type": "l2", "c": ["HYPE"]},
+        {"type": "l2", "c": {"coin": "HYPE"}},
+        {"type": "l2", "coin": "HYPE"},
+        [{"type": "l2", "c": "HYPE"}],
+        None,
+    ),
+)
+async def test_authored_compact_depth_rejects_nonexact_subscriptions(subscription):
+    fixture = AuthoredMarkets()
+    instruments = {
+        fixture.instruments[identity].native_symbol: fixture.instruments[identity]
+        for identity in HYPE
+    }
+    messages = _Messages()
+    market = _Market(messages, "hyperliquid", instruments)
+    with pytest.raises(ValueError):
+        await market.request(
+            json.dumps({"method": "subscribe", "subscription": subscription})
+        )
+    await market.publish(AUTHORED_NS)
+    assert messages.values == []
 
 
 @pytest.mark.asyncio
