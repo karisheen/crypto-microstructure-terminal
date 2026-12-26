@@ -189,16 +189,21 @@ class _Pair:
 class _Join:
     """Exact-time, same-instrument join, fenced whenever either owner changes epoch.
 
-    A pair is compared only after BOTH streams advance strictly past its time.
+    Both members must arrive within the TTL. Completed pairs shed their ladders
+    immediately, retaining only one (timestamp, outcome) candidate until BOTH
+    streams advance strictly past its time; waiting for that watermark has no TTL.
+    A second completion necessarily confirms the first in monotonic streams.
+    The payload-key limit excludes this single payload-free candidate.
     Repeated current times poison that key. A regression poisons this whole epoch
     and retracts its comparisons, since a bounded join cannot prove late uniqueness.
-    Expired/evicted keys cannot re-enter; tails without a two-sided watermark are
-    censored, never silently counted as correct.
+    Expired/evicted/cleared keys cannot re-enter; tails without a two-sided watermark
+    are censored, never silently counted as correct.
     """
 
     def __init__(self, instrument, *, limit=_JOIN_LIMIT, ttl=_FRESH_NS):
         self.instrument, self.limit, self.ttl = instrument, limit, ttl
         self.pending = OrderedDict()
+        self.candidate = None
         self.epochs = [None, None]
         self.watermarks = [None, None]
         self.floor = -1
@@ -256,12 +261,24 @@ class _Join:
         self.poisoned = False
         self.epoch_counts = dict.fromkeys(self.epoch_counts, 0)
 
+    def _censor_candidate(self, reason):
+        if self.candidate is not None:
+            stamp, _ = self.candidate
+            self.candidate = None
+            self.floor = max(self.floor, stamp)
+            self.counts[reason] += 1
+            self.counts["unmatched_compact"] += 1
+            self.counts["unmatched_legacy"] += 1
+
     def clear(self, reason):
-        for pair in self.pending.values():
+        self._censor_candidate(reason)
+        for stamp, pair in self.pending.items():
+            self.floor = max(self.floor, stamp)
             self._discard(pair, reason)
         self.pending.clear()
 
     def expire(self, now):
+        """Expire only keys still waiting for their second member, not verdicts."""
         while self.pending:
             stamp, pair = next(iter(self.pending.items()))
             if now - pair.born <= self.ttl:
@@ -288,17 +305,43 @@ class _Join:
                 self.counts["unmatched_legacy"] += count
                 self.epoch_counts[name] = 0
             self.clear("ambiguous")
+        # The unmatched-key floor can pass a retained verdict while one stream
+        # waits. A tie must still censor that verdict before rejecting late input.
+        if self.candidate is not None and stamp == self.candidate[0]:
+            self.counts["ambiguous"] += 1
+            self._censor_candidate("ambiguous_excluded")
+            self.counts["unmatched_" + suffix] += 1
+            return
         if self.poisoned or stamp <= self.floor:
             self.counts["late_excluded"] += 1
             self.counts["unmatched_" + suffix] += 1
             return
-        self.watermarks[side] = stamp
         pair = self.pending.get(stamp)
+        if pair is None and len(self.pending) == self.limit:
+            old_stamp, old = self.pending.popitem(last=False)
+            self.floor = max(self.floor, old_stamp)
+            self._discard(old, "evicted")
+            if stamp <= self.floor:
+                self.counts["late_excluded"] += 1
+                self.counts["unmatched_" + suffix] += 1
+                return
+        self.watermarks[side] = stamp
+        compact_watermark, legacy_watermark = self.watermarks
+        cutoff = (
+            min(compact_watermark, legacy_watermark)
+            if compact_watermark is not None and legacy_watermark is not None
+            else None
+        )
+        # Resolve the previous token before this observation can complete a new
+        # pair. Only accepted, strictly later observations on BOTH sides qualify.
+        if self.candidate is not None and cutoff is not None:
+            timestamp, name = self.candidate
+            if timestamp < cutoff:
+                self.candidate = None
+                self.floor = max(self.floor, timestamp)
+                self.counts[name] += 1
+                self.epoch_counts[name] += 1
         if pair is None:
-            if len(self.pending) == self.limit:
-                old_stamp, old = self.pending.popitem(last=False)
-                self.floor = max(self.floor, old_stamp)
-                self._discard(old, "evicted")
             pair = self.pending[stamp] = _Pair(now)
         if pair.sides[side] is not None:
             pair.ambiguous = True
@@ -307,32 +350,38 @@ class _Join:
         else:
             pair.sides[side] = levels, reconstructed
         self.counts["highwater"] = max(self.counts["highwater"], len(self.pending))
-        compact_watermark, legacy_watermark = self.watermarks
-        if compact_watermark is None or legacy_watermark is None:
-            return
-        cutoff = min(compact_watermark, legacy_watermark)
-        # Arrival order across the two sockets need not be timestamp order.
-        for timestamp in tuple(self.pending):
-            if timestamp >= cutoff:
-                continue
-            candidate = self.pending.pop(timestamp)
-            self.floor = max(self.floor, timestamp)
-            left, right = candidate.sides
-            if candidate.ambiguous:
-                self._discard(candidate, "ambiguous_excluded")
-            elif left is None or right is None:
-                self._discard(candidate, "watermark_unmatched")
+        left, right = pair.sides
+        if left is not None and right is not None:
+            del self.pending[stamp]
+            if pair.ambiguous:
+                self.floor = max(self.floor, stamp)
+                self._discard(pair, "ambiguous_excluded")
             else:
                 name = ("diff" if left[1] else "snapshot") + (
                     "_equal" if left[0] == right[0] else "_different"
                 )
-                self.counts[name] += 1
-                self.epoch_counts[name] += 1
+                self.candidate = stamp, name
+        if cutoff is None:
+            return
+        # Arrival order across the two sockets need not be timestamp order.
+        for timestamp in tuple(self.pending):
+            if timestamp >= cutoff:
+                continue
+            unmatched = self.pending.pop(timestamp)
+            self.floor = max(self.floor, timestamp)
+            self._discard(
+                unmatched,
+                "ambiguous_excluded" if unmatched.ambiguous else "watermark_unmatched",
+            )
 
     def finish(self, now):
         self.expire(now)
         self.clear("right_censored")
         self.watermarks = [None, None]
+        self.epochs = [None, None]
+        self.floor = -1
+        self.poisoned = False
+        self.epoch_counts = dict.fromkeys(self.epoch_counts, 0)
         return dict(self.counts)
 
 
@@ -598,6 +647,7 @@ class _Lane:
                     self.previous_levels = None
                     self.last_receive = self.last_exchange = None
                     self.slot.join.fence(self.side, event.connection_epoch)
+                    self.slot.join.clear("epoch_excluded")
                     if control.kind == "source_change":
                         self.in_gap = False
                     if (
@@ -833,7 +883,11 @@ class _Slot:
             self.guard_handle = asyncio.get_running_loop().call_later(0.1, self.watch)
 
     async def run(self, seconds):
-        tasks = [asyncio.create_task(lane.supervisor.run()) for lane in self.lanes]
+        # Shared dial pacing serializes opens. Give the incumbent first access
+        # so startup time cannot manufacture a compact readiness advantage.
+        tasks = [
+            asyncio.create_task(lane.supervisor.run()) for lane in reversed(self.lanes)
+        ]
         for task in tasks:
             task.add_done_callback(
                 lambda completed: (
@@ -876,6 +930,7 @@ class _Slot:
             "stop": self.reason,
             "measurement_enabled": int(self.reason == "complete"),
             "elapsed_ms": (end - self.start) / 1e6,
+            "first_dial_requested": "legacy",
             "allocated_seconds": seconds,
             "both_snapshots": int(self.warm),
             "joint_readiness": self.joint.report(end),

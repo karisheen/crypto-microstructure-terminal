@@ -5,6 +5,7 @@ from dataclasses import replace
 from decimal import Decimal
 import json
 import threading
+from weakref import ref
 
 import pytest
 
@@ -60,6 +61,20 @@ def _watermark(join, stamp, *, now=1, epoch=1):
     _add(join, 1, stamp, now=now, epoch=epoch)
 
 
+def _assert_conservation(result):
+    matched = sum(
+        result[name]
+        for name in (
+            "snapshot_equal",
+            "snapshot_different",
+            "diff_equal",
+            "diff_different",
+        )
+    )
+    for side in ("compact", "legacy"):
+        assert result["observations_" + side] == result["unmatched_" + side] + matched
+
+
 @pytest.mark.parametrize("changed", [_levels(bid_size="3"), _levels(ask_size="3")])
 def test_exact_join_compares_deeper_sizes_on_both_sides(changed):
     join = _Join(_ID)
@@ -76,6 +91,7 @@ def test_exact_join_compares_deeper_sizes_on_both_sides(changed):
     assert result["unmatched_compact"] == result["unmatched_legacy"] == 1
     assert not join.pending
     assert join.watermarks == [None, None]
+    _assert_conservation(result)
 
 
 def test_join_does_not_use_nearest_times_or_other_instruments():
@@ -88,6 +104,7 @@ def test_join_does_not_use_nearest_times_or_other_instruments():
     assert result["snapshot_equal"] == result["diff_equal"] == 0
     assert result["unmatched_compact"] == result["unmatched_legacy"] == 2
     assert result["late_excluded"] == 1
+    _assert_conservation(result)
 
 
 def test_repeated_time_is_ambiguous_even_if_levels_match():
@@ -101,6 +118,7 @@ def test_repeated_time_is_ambiguous_even_if_levels_match():
     assert result["snapshot_equal"] == 0
     assert result["unmatched_compact"] == result["observations_compact"] == 2
     assert result["unmatched_legacy"] == result["observations_legacy"] == 3
+    _assert_conservation(result)
 
 
 def test_late_regression_retracts_prior_epoch_comparisons():
@@ -114,6 +132,7 @@ def test_late_regression_retracts_prior_epoch_comparisons():
     assert result["diff_equal"] == 0
     assert result["ambiguity_retracted"] == 1
     assert result["late_excluded"] == 3
+    _assert_conservation(result)
 
 
 def test_expiry_excludes_delayed_matches_and_bounds_retention():
@@ -132,6 +151,7 @@ def test_expiry_excludes_delayed_matches_and_bounds_retention():
     assert result["late_excluded"] == 2
     assert result["unmatched_compact"] == 3
     assert result["snapshot_equal"] == 0
+    _assert_conservation(result)
 
 
 def test_epoch_fence_never_joins_a_retired_pending_book():
@@ -143,6 +163,7 @@ def test_epoch_fence_never_joins_a_retired_pending_book():
     result = join.finish(2)
     assert result["snapshot_equal"] == result["diff_equal"] == 0
     assert result["epoch_excluded"] == 3
+    _assert_conservation(result)
 
 
 def test_join_censors_tail_instead_of_claiming_uniqueness():
@@ -154,6 +175,210 @@ def test_join_censors_tail_instead_of_claiming_uniqueness():
     assert result["unmatched_compact"] == result["unmatched_legacy"] == 1
     # Reports carry neither the ephemeral timestamp nor prices, sizes or IDs.
     assert all(type(value) is int for value in result.values())
+    _assert_conservation(result)
+
+
+@pytest.mark.parametrize("first_side", [0, 1])
+@pytest.mark.parametrize("reconstructed", [False, True], ids=["snapshot", "diff"])
+@pytest.mark.parametrize(
+    "bid_size,ask_size,outcome",
+    [("1", "2", "equal"), ("3", "2", "different"), ("1", "3", "different")],
+    ids=["equal", "bid-mismatch", "ask-mismatch"],
+)
+def test_completed_pair_waits_for_both_watermarks_beyond_arrival_ttl(
+    first_side, reconstructed, bid_size, ask_size, outcome
+):
+    join = _Join(_ID)
+    for now, side in enumerate((first_side, 1 - first_side)):
+        _add(
+            join,
+            side,
+            100,
+            levels=(
+                _levels()
+                if side == 0
+                else _levels(bid_size=bid_size, ask_size=ask_size)
+            ),
+            reconstructed=reconstructed if side == 0 else False,
+            now=now,
+        )
+    names = ("snapshot_equal", "snapshot_different", "diff_equal", "diff_different")
+    join.expire(6 * _SECOND)
+    assert all(join.counts[name] == 0 for name in names)
+    _add(join, 0, 101, reconstructed=True, now=18 * _SECOND)
+    assert all(join.counts[name] == 0 for name in names)
+    _add(join, 1, 101, now=18 * _SECOND + 1)
+    expected = ("diff" if reconstructed else "snapshot") + "_" + outcome
+    assert {name: join.counts[name] for name in names} == {
+        name: int(name == expected) for name in names
+    }
+    result = join.finish(18 * _SECOND + 2)
+    assert result["expired"] == 0
+    assert result["right_censored"] == 1
+    assert result["observations_compact"] == result["observations_legacy"] == 2
+    assert result["unmatched_compact"] == result["unmatched_legacy"] == 1
+    _assert_conservation(result)
+
+
+@pytest.mark.parametrize("bid_size,outcome", [("1", "equal"), ("3", "different")])
+def test_completed_pair_releases_every_level_before_delayed_confirmation(
+    bid_size, outcome
+):
+    join = _Join(_ID)
+    compact = _levels()
+    compact_refs = tuple(ref(level) for side in compact for level in side)
+    _add(join, 0, 100, levels=compact, reconstructed=True)
+    del compact
+    assert all(level() is not None for level in compact_refs)
+    legacy = _levels(bid_size=bid_size)
+    legacy_refs = tuple(ref(level) for side in legacy for level in side)
+    _add(join, 1, 100, levels=legacy, now=1)
+    del legacy
+    assert all(level() is None for level in compact_refs + legacy_refs)
+    assert join.counts["diff_equal"] == join.counts["diff_different"] == 0
+    join.expire(6 * _SECOND)
+    _watermark(join, 101, now=18 * _SECOND)
+    result = join.finish(18 * _SECOND + 1)
+    assert result["diff_" + outcome] == 1
+    assert result["diff_equal"] + result["diff_different"] == 1
+    assert result["snapshot_equal"] == result["snapshot_different"] == 0
+    assert result["expired"] == 0
+    assert not join.pending
+    assert join.watermarks == [None, None]
+    _assert_conservation(result)
+
+
+@pytest.mark.parametrize("first_side", [0, 1])
+@pytest.mark.parametrize("explicit_expiry", [False, True])
+def test_member_arriving_after_ttl_never_becomes_a_completed_candidate(
+    first_side, explicit_expiry
+):
+    join = _Join(_ID)
+    _add(join, first_side, 100, reconstructed=True)
+    late = 5 * _SECOND + 1
+    if explicit_expiry:
+        join.expire(late)
+    _add(join, 1 - first_side, 100, reconstructed=True, now=late)
+    _watermark(join, 101, now=late + 1)
+    result = join.finish(late + 2)
+    assert result["snapshot_equal"] == result["snapshot_different"] == 0
+    assert result["diff_equal"] == result["diff_different"] == 0
+    assert result["expired"] == 1
+    assert result["late_excluded"] == 1
+    assert result["right_censored"] == 1
+    assert result["unmatched_compact"] == result["unmatched_legacy"] == 2
+    _assert_conservation(result)
+
+
+@pytest.mark.parametrize("repeated_side", [0, 1])
+@pytest.mark.parametrize("advance_floor", [False, True])
+def test_delayed_candidate_tie_is_ambiguous_even_below_unmatched_floor(
+    repeated_side, advance_floor
+):
+    join = _Join(_ID)
+    _watermark(join, 100, now=0)
+    if advance_floor:
+        _add(join, 1 - repeated_side, 101, now=2 * _SECOND)
+        _add(join, 1 - repeated_side, 102, now=3 * _SECOND)
+    join.expire(9 * _SECOND)
+    _add(join, repeated_side, 100, now=9 * _SECOND + 1)
+    _watermark(join, 103, now=9 * _SECOND + 2)
+    result = join.finish(9 * _SECOND + 3)
+    assert result["snapshot_equal"] == result["snapshot_different"] == 0
+    assert result["diff_equal"] == result["diff_different"] == 0
+    assert result["ambiguous"] == 1
+    assert result["expired"] == (2 if advance_floor else 0)
+    assert result["right_censored"] == 1
+    repeated = "compact" if repeated_side == 0 else "legacy"
+    advancing = "legacy" if repeated_side == 0 else "compact"
+    assert result["observations_" + repeated] == 3
+    assert result["observations_" + advancing] == (4 if advance_floor else 2)
+    _assert_conservation(result)
+
+
+@pytest.mark.parametrize("regressed_side", [0, 1])
+def test_regression_censors_delayed_candidate_and_retracts_confirmed_pair(
+    regressed_side,
+):
+    join = _Join(_ID)
+    _watermark(join, 100, now=0)
+    _watermark(join, 101, now=1)
+    assert join.counts["diff_equal"] == 1
+    join.expire(6 * _SECOND)
+    _add(join, regressed_side, 100, now=18 * _SECOND)
+    _watermark(join, 102, now=18 * _SECOND + 1)
+    result = join.finish(18 * _SECOND + 2)
+    assert result["snapshot_equal"] == result["snapshot_different"] == 0
+    assert result["diff_equal"] == result["diff_different"] == 0
+    assert result["ambiguity_retracted"] == 1
+    assert result["expired"] == 0
+    assert result["late_excluded"] == 3
+    assert result["observations_compact"] == (4 if regressed_side == 0 else 3)
+    assert result["observations_legacy"] == (4 if regressed_side == 1 else 3)
+    _assert_conservation(result)
+
+
+@pytest.mark.parametrize("reason", ["epoch_excluded", "expired"], ids=["cold", "stale"])
+def test_reset_censors_delayed_candidate_and_rejects_same_epoch_reentry(reason):
+    join = _Join(_ID)
+    _watermark(join, 100, now=0)
+    join.expire(6 * _SECOND)
+    join.clear(reason)
+    _watermark(join, 100, now=18 * _SECOND)
+    _watermark(join, 101, now=18 * _SECOND + 1)
+    assert join.counts["diff_equal"] == 0
+    _watermark(join, 102, now=18 * _SECOND + 2)
+    result = join.finish(18 * _SECOND + 3)
+    assert result["diff_equal"] == 1
+    assert result["snapshot_equal"] == result["snapshot_different"] == 0
+    assert result["diff_different"] == 0
+    assert result[reason] == 1
+    assert result["late_excluded"] == 2
+    assert result["right_censored"] == 1
+    assert result["observations_compact"] == result["observations_legacy"] == 4
+    assert result["unmatched_compact"] == result["unmatched_legacy"] == 3
+    _assert_conservation(result)
+
+
+@pytest.mark.parametrize("first_side", [0, 1])
+def test_epoch_change_censors_delayed_candidate_before_new_epoch_comparison(
+    first_side,
+):
+    join = _Join(_ID)
+    _watermark(join, 100, now=0)
+    join.expire(6 * _SECOND)
+    join.fence(first_side, 2)
+    join.fence(1 - first_side, 2)
+    _watermark(join, 100, epoch=2, now=18 * _SECOND)
+    assert join.counts["diff_equal"] == 0
+    _watermark(join, 101, epoch=2, now=18 * _SECOND + 1)
+    result = join.finish(18 * _SECOND + 2)
+    assert result["diff_equal"] == 1
+    assert result["snapshot_equal"] == result["snapshot_different"] == 0
+    assert result["diff_different"] == 0
+    assert result["epoch_excluded"] == 1
+    assert result["expired"] == 0
+    assert result["right_censored"] == 1
+    assert result["observations_compact"] == result["observations_legacy"] == 3
+    assert result["unmatched_compact"] == result["unmatched_legacy"] == 2
+    _assert_conservation(result)
+
+
+def test_completed_tail_stays_censored_after_arrival_ttl_and_finish_repetition():
+    join = _Join(_ID)
+    _watermark(join, 100, now=0)
+    join.expire(6 * _SECOND)
+    result = join.finish(18 * _SECOND)
+    assert result["snapshot_equal"] == result["snapshot_different"] == 0
+    assert result["diff_equal"] == result["diff_different"] == 0
+    assert result["expired"] == 0
+    assert result["right_censored"] == 1
+    assert result["unmatched_compact"] == result["unmatched_legacy"] == 1
+    assert not join.pending
+    assert join.watermarks == [None, None]
+    assert join.finish(19 * _SECOND) == result
+    assert all(type(value) is int for value in result.values())
+    _assert_conservation(result)
 
 
 def test_readiness_includes_cold_warmup_and_source_receipt_tail():
