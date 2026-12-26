@@ -1068,3 +1068,101 @@ async def test_comparison_never_starts_a_profile_itself():
         await compare(profile, ("BTC",), 2)
     assert profile.transport.status()["attempts"] == 0
     assert not profile._started
+
+
+@pytest.mark.parametrize("stale_side", [0, 1], ids=["compact-stale", "legacy-stale"])
+@pytest.mark.parametrize("peer_first", [False, True], ids=["stale-first", "peer-first"])
+def test_stale_time_poison_prevents_fresh_tie_from_becoming_full_depth_match(
+    stale_side, peer_first
+):
+    join = _Join(_ID)
+    full = _depth_levels(20, 20)
+    start = 6 * _SECOND
+    if peer_first:
+        _add(
+            join,
+            1 - stale_side,
+            101,
+            levels=full,
+            reconstructed=stale_side == 1,
+            receipt=start,
+            now=start,
+        )
+    _add(
+        join,
+        stale_side,
+        101,
+        levels=full,
+        reconstructed=stale_side == 0,
+        receipt=0,
+        now=start + 1,
+    )
+    if not peer_first:
+        _add(
+            join,
+            1 - stale_side,
+            101,
+            levels=full,
+            reconstructed=stale_side == 1,
+            receipt=start + 2,
+            now=start + 2,
+        )
+    _add(
+        join,
+        stale_side,
+        101,
+        levels=full,
+        reconstructed=stale_side == 0,
+        receipt=start + 3,
+        now=start + 3,
+    )
+    for side in (0, 1):
+        _add(
+            join,
+            side,
+            102,
+            levels=full,
+            reconstructed=side == 0,
+            receipt=start + 4,
+            now=start + 4,
+        )
+    assert join.counts["diff_equal"] == join.counts["diff_equal_20x20"] == 0
+    for side in (0, 1):
+        _add(
+            join,
+            side,
+            103,
+            levels=full,
+            reconstructed=side == 0,
+            receipt=start + 5,
+            now=start + 5,
+        )
+    result = join.finish(start + 6)
+    assert result["diff_equal"] == result["diff_equal_20x20"] == 1
+    assert result["snapshot_equal"] == result["diff_different"] == 0
+    assert result["unmatched_compact"] == result["observations_compact"] - 1
+    assert result["unmatched_legacy"] == result["observations_legacy"] - 1
+    _assert_conservation(result)
+
+
+@pytest.mark.parametrize("stale_side", [0, 1], ids=["compact-stale", "legacy-stale"])
+def test_regression_below_stale_observed_time_retracts_confirmed_epoch(
+    stale_side,
+):
+    join = _Join(_ID)
+    _watermark(join, 100, now=0)
+    _watermark(join, 101, now=1)
+    assert join.counts["diff_equal"] == 1
+    start = 6 * _SECOND
+    _add(join, stale_side, 110, receipt=0, now=start)
+    # 105 is later than the last eligible watermark (101), but earlier than
+    # the rejected source observation at 110: uniqueness has been lost.
+    _add(join, stale_side, 105, receipt=start + 1, now=start + 1)
+    for side in (0, 1):
+        _add(join, side, 111, receipt=start + 2, now=start + 2)
+    result = join.finish(start + 3)
+    assert result["diff_equal"] == result["diff_equal_20x20"] == 0
+    assert result["ambiguity_retracted"] == 1
+    assert result["unmatched_compact"] == result["observations_compact"]
+    assert result["unmatched_legacy"] == result["observations_legacy"]
+    _assert_conservation(result)

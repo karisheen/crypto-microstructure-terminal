@@ -211,6 +211,7 @@ class _Join:
         self.candidate = None
         self.epochs = [None, None]
         self.watermarks = [None, None]
+        self.observed_stamps = [None, None]
         self.floor = -1
         self.poisoned = False
         self.counts = {
@@ -264,6 +265,7 @@ class _Join:
         self.clear("epoch_excluded")
         self.epochs[side] = epoch
         self.watermarks = [None, None]
+        self.observed_stamps = [None, None]
         self.floor = -1
         self.poisoned = False
         self.epoch_counts = dict.fromkeys(self.epoch_counts, 0)
@@ -315,10 +317,14 @@ class _Join:
         suffix = "compact" if side == 0 else "legacy"
         self.counts["observations_" + suffix] += 1
         self.fence(side, epoch)
-        watermark = self.watermarks[side]
+        observed = self.observed_stamps[side]
+        # Every source timestamp is evidence of ordering, even when its receipt
+        # cannot advance the confirmation-eligible watermark.
+        if observed is None or stamp > observed:
+            self.observed_stamps[side] = stamp
         # Uniqueness failures remain evidence even when the receipt is stale or
         # the timestamp has already fallen below the unmatched-key floor.
-        if watermark is not None and stamp < watermark:
+        if observed is not None and stamp < observed:
             self.poisoned = True
             for name, count in self.epoch_counts.items():
                 self.counts[name] -= count
@@ -335,6 +341,9 @@ class _Join:
             return
         if not receipt <= now <= receipt + self.ttl:
             self.clear("expired")
+            # A stale first arrival cannot later re-enter as a fresh, apparently
+            # unique key; later strictly higher timestamps remain eligible.
+            self.floor = max(self.floor, stamp)
             self.counts["late_excluded"] += 1
             self.counts["unmatched_" + suffix] += 1
             return
@@ -434,6 +443,7 @@ class _Join:
         self.expire(now)
         self.clear("right_censored")
         self.watermarks = [None, None]
+        self.observed_stamps = [None, None]
         self.epochs = [None, None]
         self.floor = -1
         self.poisoned = False
