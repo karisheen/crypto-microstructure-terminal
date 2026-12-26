@@ -1,6 +1,100 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseStudy, studyAt, STUDY_END_MS, STUDY_REVISION, STUDY_START_MS } from './history/study-model.ts';
+import { createStudyClock, rebaseStudyClock, studyClockAt, studyClockFrame } from './history/study-clock.ts';
+
+for (const hz of [60, 120, 144]) {
+  for (const speed of [1, 2, 4, 8, 16]) {
+    test(`historical clock retains fractional time over 10s at ${hz}Hz and ${speed}x`, () => {
+      const clock = createStudyClock(STUDY_START_MS, 0, speed);
+      let cursor = STUDY_START_MS;
+      for (let frame = 1; frame <= hz * 10; frame++) {
+        const now = Math.round(frame * 1000 / hz * 10) / 10;
+        const next = studyClockFrame(clock, now, cursor, STUDY_END_MS);
+        const expected = STUDY_START_MS + Math.floor(now * speed);
+        assert.equal(Number.isInteger(next), true);
+        assert.ok(next >= cursor);
+        assert.ok(next <= expected);
+        assert.ok(expected - next < 50);
+        if (next !== cursor) {
+          assert.ok(next - cursor >= 50);
+          assert.equal(next, expected);
+        }
+        cursor = next;
+      }
+      assert.equal(studyClockAt(clock, 10_000, STUDY_END_MS), STUDY_START_MS + 10_000 * speed);
+      // Pausing flushes the final sub-paint interval without losing fractional progress.
+      const paused = rebaseStudyClock(clock, 10_000, 0, STUDY_END_MS);
+      assert.equal(paused.atMs, STUDY_START_MS + 10_000 * speed);
+      assert.equal(studyClockAt(paused, 20_000, STUDY_END_MS), paused.atMs);
+    });
+  }
+}
+
+test('historical paints tolerate early, duplicate and irregular browser timestamps without drift', () => {
+  const clock = createStudyClock(STUDY_START_MS, 200, 4);
+  let cursor = STUDY_START_MS;
+  for (const now of [190, 195, 200, 200.1, 211.3, 212.4, 220.9, 220.9, 500.25, 520.8, 2700.7, 10_200]) {
+    const next = studyClockFrame(clock, now, cursor, STUDY_END_MS);
+    assert.ok(next >= cursor);
+    assert.ok(next <= STUDY_START_MS + Math.floor(Math.max(0, now - 200) * 4));
+    if (next !== cursor) assert.ok(next - cursor >= 50);
+    cursor = next;
+  }
+  assert.equal(cursor, STUDY_START_MS + 40_000);
+  assert.equal(studyClockFrame(clock, 199, cursor, STUDY_END_MS), cursor);
+});
+
+test('pause and resume retain unpainted fractions but do not charge paused wall time', () => {
+  let clock = createStudyClock(STUDY_START_MS, 0, 4);
+  assert.equal(studyClockFrame(clock, 10.125, STUDY_START_MS, STUDY_END_MS), STUDY_START_MS);
+  clock = rebaseStudyClock(clock, 10.125, 0, STUDY_END_MS);
+  assert.equal(clock.atMs, STUDY_START_MS + 40);
+  assert.equal(studyClockAt(clock, 999, STUDY_END_MS), STUDY_START_MS + 40);
+  clock = rebaseStudyClock(clock, 1000, 4, STUDY_END_MS);
+  assert.equal(studyClockAt(clock, 999, STUDY_END_MS), STUDY_START_MS + 40);
+  assert.equal(studyClockAt(clock, 1000.125, STUDY_END_MS), STUDY_START_MS + 41);
+  assert.equal(studyClockFrame(clock, 1012.375, clock.atMs, STUDY_END_MS), STUDY_START_MS + 90);
+});
+
+test('speed changes settle the old rate and carry fractions into the new rate', () => {
+  let clock = createStudyClock(STUDY_START_MS, 100, 4);
+  clock = rebaseStudyClock(clock, 112.625, 8, STUDY_END_MS);
+  assert.equal(clock.atMs, STUDY_START_MS + 50);
+  assert.equal(studyClockAt(clock, 112.6875, STUDY_END_MS), STUDY_START_MS + 51);
+  clock = rebaseStudyClock(clock, 112.6875, 2, STUDY_END_MS);
+  assert.equal(studyClockAt(clock, 113.1875, STUDY_END_MS), STUDY_START_MS + 52);
+  clock = rebaseStudyClock(clock, 113.1875, 0, STUDY_END_MS);
+  clock = rebaseStudyClock(clock, 200, 0, STUDY_END_MS);
+  clock = rebaseStudyClock(clock, 300, 16, STUDY_END_MS);
+  assert.equal(studyClockAt(clock, 300.125, STUDY_END_MS), STUDY_START_MS + 54);
+});
+
+test('explicit seeks discard pre-seek pending time and fractions even at the same playhead', () => {
+  for (const target of [STUDY_START_MS, STUDY_START_MS + 1000, STUDY_START_MS + 2000]) {
+    let clock = createStudyClock(STUDY_START_MS + 1000, 0, 4);
+    assert.equal(studyClockFrame(clock, 10.125, clock.atMs, STUDY_END_MS), clock.atMs);
+    clock = createStudyClock(target, 10.125, 4);
+    assert.equal(studyClockAt(clock, 10, STUDY_END_MS), target);
+    assert.equal(studyClockAt(clock, 10.25, STUDY_END_MS), target);
+    assert.equal(studyClockFrame(clock, 22.5, target, STUDY_END_MS), target);
+    assert.equal(studyClockFrame(clock, 22.625, target, STUDY_END_MS), target + 50);
+    const pausedSeek = createStudyClock(target, 30, 0);
+    assert.equal(studyClockAt(pausedSeek, 10_000, STUDY_END_MS), target);
+  }
+});
+
+test('terminal partial paints cap exactly and replay starts with a fresh clock', () => {
+  let clock = createStudyClock(STUDY_END_MS - 20, 100, 4);
+  assert.equal(studyClockFrame(clock, 104.875, clock.atMs, STUDY_END_MS), clock.atMs);
+  assert.equal(studyClockFrame(clock, 105, clock.atMs, STUDY_END_MS), STUDY_END_MS);
+  assert.equal(studyClockFrame(clock, 100_000, STUDY_END_MS, STUDY_END_MS), STUDY_END_MS);
+  clock = rebaseStudyClock(clock, 100_000, 0, STUDY_END_MS);
+  assert.equal(clock.atMs, STUDY_END_MS);
+  clock = createStudyClock(STUDY_START_MS, 100_001, 4);
+  assert.equal(studyClockFrame(clock, 100_000, STUDY_START_MS, STUDY_END_MS), STUDY_START_MS);
+  assert.equal(studyClockFrame(clock, 100_013.5, STUDY_START_MS, STUDY_END_MS), STUDY_START_MS + 50);
+});
 
 type MutableLevel = [price: string, size: string, count: number];
 type MutableBook = [timeMs: number, block: string, bids: MutableLevel[], asks: MutableLevel[]];
@@ -55,6 +149,15 @@ function fixture() {
 }
 
 function parse(value: MutableStudy) { return parseStudy(JSON.stringify(value)); }
+
+test('historical clock never rounds a fractional epoch forward into future source samples', () => {
+  const clock = createStudyClock(STUDY_START_MS, 0, 1);
+  const before = studyClockAt(clock, 1099.99999, STUDY_END_MS);
+  assert.equal(before, STUDY_START_MS + 1099);
+  const market = parse(fixture()).markets[0]!;
+  assert.equal(studyAt(market, before).trades.length, 0);
+  assert.equal(studyAt(market, studyClockAt(clock, 1100, STUDY_END_MS)).trades.length, 2);
+});
 
 test('as-of selection cannot borrow an unclosed candle, future book, or crossed fill', () => {
   const market = parse(fixture()).markets[0]!;

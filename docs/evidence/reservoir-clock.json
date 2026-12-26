@@ -1,0 +1,180 @@
+{
+  "provenance": {
+    "status": "Historical evidence recorded on 2026-12-26 UTC; copied without a new measurement or verification run.",
+    "browser_aggregates": {
+      "commit": "241a8d196179981e33b19948340ae5ec8e1ab224",
+      "before_path": "docs/operational-maturity/evidence/study-before.json",
+      "after_path": "docs/operational-maturity/evidence/study-after.json",
+      "preservation": "The before and after objects below reproduce the original aggregates exactly."
+    },
+    "arithmetic": {
+      "commit": "f00f7b9",
+      "path": "docs/operational-maturity/evidence/study-rates.json",
+      "preservation": "The arithmetic object below reproduces the original method and all 15 samples exactly."
+    }
+  },
+  "browser_method": {
+    "population": "One offline PENDLE 4x browser run per condition; 302 before and 301 after advancing datetime observations, not independent experimental replications.",
+    "observer": "Passive MutationObserver on the study playhead datetime attribute, paired with document.timeline.currentTime; approximately five seconds beginning with the first advancing commit.",
+    "residual": "First-to-last historical advance minus four times the first-to-last document timeline advance; also compare median last-quintile and first-quintile errors.",
+    "environment": "Intel i5-7360U, 2 cores/4 threads, 8 GiB RAM, macOS Ventura 13.7.8; Node 22.22.0, Playwright 1.58.1, Chromium 145.0.7632.6; one fresh headless browser/context/page at 1440x900, private temporary HOME and loopback port; Node clock diagnostic nice +12, with browser children inheriting that priority.",
+    "isolation": "Offline bundled study; external document requests blocked; forbidden requests counted separately.",
+    "limits": "DOM commit-associated timeline time, not physical paint, a GPU clock, native replay latency or analytical throughput. The corrected residual is compatible with integer-millisecond quantization, not a general submillisecond accuracy guarantee."
+  },
+  "historical_conditions": {
+    "shared_load": "The host was shared, not quiescent; these separate observations are not a controlled speedup comparison.",
+    "before": "2026-12-26 02:00:17-02:00:29 UTC: sampled idle 62/66%, aggregate disk 4.89/5.66 MB/s, swap 2520.5 MiB, pressure 1, memory_pressure -Q 58%, swapouts unchanged at 24463689.",
+    "after": "2026-12-26 02:44:44-02:44:57 UTC. Preflight at 02:43:52: idle 69/66%, disk 2.54/6.25 MB/s, pressure 1, swap 2020.5 MiB. Isolated serial type/build work preceded the corrected package. During the 13-second browser window, 34112 host-global swapout pages (approximately 133.25 MiB) occurred; attribution is unknown. Immediately afterward sampled idle was 78%."
+  },
+  "before": {
+    "source": "offline Reservoir PENDLE, released study, 1440x900",
+    "measurement": "playhead datetime mutations vs document.timeline.currentTime; 5 s from first advancing commit; not a GPU clock",
+    "scale": "4",
+    "chromium": "145.0.7632.6",
+    "forbidden": 0,
+    "n": 302,
+    "monotone": true,
+    "frame_elapsed_ms": 5016.5,
+    "study_elapsed_ms": 19883,
+    "clock_error_last_ms": -183,
+    "median_last_minus_first_quintile_error_ms": -145.39999999999873
+  },
+  "after": {
+    "source": "offline Reservoir PENDLE, released study, 1440x900",
+    "measurement": "playhead datetime mutations vs document.timeline.currentTime; 5 s from first advancing commit; not a GPU clock",
+    "scale": "4",
+    "chromium": "145.0.7632.6",
+    "forbidden": 0,
+    "n": 301,
+    "monotone": true,
+    "frame_elapsed_ms": 5016.6,
+    "study_elapsed_ms": 20066,
+    "clock_error_last_ms": -0.4000000000014552,
+    "median_last_minus_first_quintile_error_ms": -0.2000000000016371
+  },
+  "arithmetic": {
+    "method": "Authored timestamps t=round(n*10000/Hz)/10 milliseconds through 10 seconds. Old arithmetic model, not running old app; current imported helper and pause. No feed or processing speed claim.",
+    "samples": [
+      {
+        "hz": 60,
+        "speed": 1,
+        "old_model_ms": 10000,
+        "final_presented_ms": 10000,
+        "pause_settled_ms": 10000,
+        "expected_ms": 10000
+      },
+      {
+        "hz": 60,
+        "speed": 2,
+        "old_model_ms": 19800,
+        "final_presented_ms": 20000,
+        "pause_settled_ms": 20000,
+        "expected_ms": 20000
+      },
+      {
+        "hz": 60,
+        "speed": 4,
+        "old_model_ms": 39600,
+        "final_presented_ms": 40000,
+        "pause_settled_ms": 40000,
+        "expected_ms": 40000
+      },
+      {
+        "hz": 60,
+        "speed": 8,
+        "old_model_ms": 79600,
+        "final_presented_ms": 80000,
+        "pause_settled_ms": 80000,
+        "expected_ms": 80000
+      },
+      {
+        "hz": 60,
+        "speed": 16,
+        "old_model_ms": 159800,
+        "final_presented_ms": 160000,
+        "pause_settled_ms": 160000,
+        "expected_ms": 160000
+      },
+      {
+        "hz": 120,
+        "speed": 1,
+        "old_model_ms": 10000,
+        "final_presented_ms": 10000,
+        "pause_settled_ms": 10000,
+        "expected_ms": 10000
+      },
+      {
+        "hz": 120,
+        "speed": 2,
+        "old_model_ms": 20000,
+        "final_presented_ms": 20000,
+        "pause_settled_ms": 20000,
+        "expected_ms": 20000
+      },
+      {
+        "hz": 120,
+        "speed": 4,
+        "old_model_ms": 39600,
+        "final_presented_ms": 40000,
+        "pause_settled_ms": 40000,
+        "expected_ms": 40000
+      },
+      {
+        "hz": 120,
+        "speed": 8,
+        "old_model_ms": 79600,
+        "final_presented_ms": 80000,
+        "pause_settled_ms": 80000,
+        "expected_ms": 80000
+      },
+      {
+        "hz": 120,
+        "speed": 16,
+        "old_model_ms": 159200,
+        "final_presented_ms": 160000,
+        "pause_settled_ms": 160000,
+        "expected_ms": 160000
+      },
+      {
+        "hz": 144,
+        "speed": 1,
+        "old_model_ms": 9900,
+        "final_presented_ms": 10000,
+        "pause_settled_ms": 10000,
+        "expected_ms": 10000
+      },
+      {
+        "hz": 144,
+        "speed": 2,
+        "old_model_ms": 19800,
+        "final_presented_ms": 20000,
+        "pause_settled_ms": 20000,
+        "expected_ms": 20000
+      },
+      {
+        "hz": 144,
+        "speed": 4,
+        "old_model_ms": 39600,
+        "final_presented_ms": 40000,
+        "pause_settled_ms": 40000,
+        "expected_ms": 40000
+      },
+      {
+        "hz": 144,
+        "speed": 8,
+        "old_model_ms": 79840,
+        "final_presented_ms": 80000,
+        "pause_settled_ms": 80000,
+        "expected_ms": 80000
+      },
+      {
+        "hz": 144,
+        "speed": 16,
+        "old_model_ms": 159680,
+        "final_presented_ms": 160000,
+        "pause_settled_ms": 160000,
+        "expected_ms": 160000
+      }
+    ]
+  }
+}

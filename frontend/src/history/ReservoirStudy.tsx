@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { applyTheme, DEFAULT_THEME } from '../orderflow/lib/theme';
 import rawStudy from './reservoir.json?raw';
 import { parseStudy, studyAt } from './study-model';
+import { createStudyClock, rebaseStudyClock, studyClockFrame } from './study-clock';
+import type { StudyClock } from './study-clock';
 import type { StudyBar, StudyMarket } from './study-model';
 import { StudyChart } from './StudyChart';
 import { StudyDepth, StudyTape } from './StudyDepth';
@@ -40,6 +42,7 @@ export default function ReservoirStudy() {
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(4);
   const cursor = useRef(atMs);
+  const playback = useRef<StudyClock | null>(null);
   const marketStrip = useRef<HTMLElement>(null);
   const market = requireMarket(selected);
   const view = useMemo(() => studyAt(market, atMs), [market, atMs]);
@@ -60,30 +63,38 @@ export default function ReservoirStudy() {
   useEffect(() => {
     if (!playing) return;
     let frame = 0;
-    let previous = performance.now();
-    let elapsed = 0;
     const advance = (now: number) => {
-      elapsed += (now - previous) * speed;
-      previous = now;
-      // Bound paints, not historical time: all readings still use the exact cursor.
-      if (elapsed >= 50) {
-        const next = Math.min(study.endMs, cursor.current + Math.floor(elapsed));
-        elapsed = 0;
+      const next = studyClockFrame(playback.current!, now, cursor.current, study.endMs);
+      if (next !== cursor.current) {
         cursor.current = next;
         setAtMs(next);
-        if (next === study.endMs) { setPlaying(false); return; }
       }
+      if (next === study.endMs) { setPlaying(false); return; }
       frame = requestAnimationFrame(advance);
     };
     frame = requestAnimationFrame(advance);
     return () => cancelAnimationFrame(frame);
-  }, [playing, speed]);
+  }, [playing]);
 
   const seek = (value: number) => {
     const next = clamp(value);
+    playback.current = createStudyClock(next, performance.now(), playing ? speed : 0);
     cursor.current = next;
     setAtMs(next);
     if (next === study.endMs) setPlaying(false);
+  };
+
+  const setPlayback = (nextPlaying: boolean, nextSpeed: number) => {
+    const now = performance.now();
+    const rate = nextPlaying ? nextSpeed : 0;
+    const next = playback.current
+      ? rebaseStudyClock(playback.current, now, rate, study.endMs)
+      : createStudyClock(cursor.current, now, rate);
+    playback.current = next;
+    cursor.current = next.atMs;
+    setAtMs(next.atMs);
+    setPlaying(nextPlaying && next.atMs !== study.endMs);
+    setSpeed(nextSpeed);
   };
 
   return <main className="reservoir-study" data-testid="reservoir-study" aria-label="Historical reservoir study">
@@ -103,9 +114,9 @@ export default function ReservoirStudy() {
       <div className="study-transport" aria-label="Historical playback controls">
         <div className="study-transport-controls"><button type="button" className="study-play" aria-label={playing ? 'Pause historical study' : 'Play historical study'} onClick={() => {
           if (!playing && cursor.current === study.endMs) seek(study.startMs);
-          setPlaying(value => !value);
+          setPlayback(!playing, speed);
         }}><span aria-hidden="true">{playing ? 'Ⅱ' : '▶'}</span> {playing ? 'Pause' : 'Play'}</button>
-          <label className="study-speed">Speed <select aria-label="Historical speed" value={speed} onChange={event => setSpeed(Number(event.target.value))}>{[1, 2, 4, 8, 16].map(rate => <option key={rate} value={rate}>{rate}×</option>)}</select></label>
+          <label className="study-speed">Speed <select aria-label="Historical speed" value={speed} onChange={event => setPlayback(playing, Number(event.target.value))}>{[1, 2, 4, 8, 16].map(rate => <option key={rate} value={rate}>{rate}×</option>)}</select></label>
           <span className="study-clock-label">UTC</span><time data-testid="study-playhead" dateTime={instant(atMs)}>{preciseClock(atMs)}</time>
           <details className="study-time-jump"><summary>Set time</summary><label>Seek to UTC <input aria-label="Historical clock" type="time" step="1" min={clock(study.startMs)} max={clock(study.endMs)} value={clock(atMs)} onChange={event => { if (event.target.value) seek(Date.UTC(2026, 10, 17, ...event.target.value.split(':').map(Number) as [number, number, number])); }} /></label></details>
         </div>
