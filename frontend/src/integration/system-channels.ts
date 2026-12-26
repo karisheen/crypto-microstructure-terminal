@@ -1,4 +1,4 @@
-import type { Frame, ProcessingObservation, SubscriptionStatus } from '../api';
+import type { Book, Frame, ProcessingObservation, SubscriptionStatus } from '../api';
 
 /** Native aggregation pairs are already canonicalized by SubscriptionKey. */
 export function nativeChannelKey(channel: SubscriptionStatus): string {
@@ -9,6 +9,21 @@ export function nativeChannelKey(channel: SubscriptionStatus): string {
 export function nativeChannelLabel(channel: SubscriptionStatus): string {
   const key = channel.key;
   return `${key.venue} / ${key.api_family} / ${key.instrument_id} / ${key.channel} / depth ${key.depth ?? 'unspecified'} / aggregation ${JSON.stringify(key.aggregation)} / stream ${channel.stream_id}`;
+}
+
+/** Native feed evidence describes this receipt, never a presumed fallback history. */
+export function bookSourceDisclosure(book: Book): string | null {
+  if (book.key?.venue !== 'hyperliquid' || book.key.channel !== 'book') return null;
+  const aggregation = book.quality.coverage.source_aggregation;
+  const feed = aggregation?.find(([name]) => name === 'feed');
+  if (feed?.[1] === 'l2' && aggregation?.some(([name, value]) => name === 'order_counts' && value === 'unavailable')) {
+    return 'Compact L2 · bounded reconstruction; order counts and sequence unavailable; no full continuity.';
+  }
+  if (!feed && book.quality.source_mode === 'ws_snapshot'
+    && aggregation?.some(([name, value]) => name === 'fast' && (value === 'false' || value === 'true'))) {
+    return 'Hyperliquid · replacement snapshots (l2Book)';
+  }
+  return null;
 }
 
 /** Transport-confirmed registry evidence is independent of analytical usability. */

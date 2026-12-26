@@ -211,10 +211,24 @@ def _validate_public_get_endpoint(endpoint: str) -> None:
     validate_public_endpoint(endpoint)
 
 
-def _validate_public_body(body: bytes) -> None:
+def _validate_public_body(body: bytes, *, method: str, endpoint: str) -> None:
     value = exact_json_loads(body, max_bytes=4_194_304)
     if not isinstance(value, dict):
         raise ValueError("public request body must be a JSON object")
+    subscription = value.get("subscription")
+    # This exact native feed is not a general grant for compact keys or types.
+    if (
+        method == "WS"
+        and endpoint == "wss://api.hyperliquid.xyz/ws"
+        and set(value) == {"method", "subscription"}
+        and value["method"] == "subscribe"
+        and isinstance(subscription, dict)
+        and set(subscription) == {"type", "c"}
+        and subscription["type"] == "l2"
+        and isinstance(subscription["c"], str)
+        and re.fullmatch(r"[A-Za-z0-9]{1,256}", subscription["c"]) is not None
+    ):
+        return
     if "jsonrpc" in value or value.get("method") == "public/subscribe":
         params = value.get("params")
         if (
@@ -316,7 +330,9 @@ class TransportRequest:
         if self.body is not None:
             if self.method == "GET":
                 raise ValueError("public GET requests must not supply a body")
-            _validate_public_body(self.body)
+            _validate_public_body(
+                self.body, method=self.method, endpoint=self.endpoint_id
+            )
         object.__setattr__(self, "headers", tuple(tuple(pair) for pair in self.headers))
         for pair in self.headers:
             if len(pair) != 2:

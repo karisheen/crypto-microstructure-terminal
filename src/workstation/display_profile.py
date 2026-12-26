@@ -13,9 +13,11 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from .adapter_catalog import AdapterCatalog, DiscoveryReceipt, VenueStatus
 from .adapters.base import Adapter, TransportRequest
+from .adapters.hyperliquid import HyperliquidAdapter
+from .adapters.hyperliquid_l2 import CompactBookAdapter
 from .candles import CandleService
 from .display_transport import DisplayTransport
-from .events import SubscriptionKey
+from .events import Control, EventEnvelope, Gap, SubscriptionKey
 from .ingestion import FeedSupervisor, SupervisorConfig
 from .instruments import (
     Instrument,
@@ -190,6 +192,61 @@ class _DisplaySupervisor(FeedSupervisor):
         return await super()._terminal(reason)
 
 
+class _DisplaySlowBookAdapter(HyperliquidAdapter):
+    """Ordinary slow20 wire/reducer, without permission for a REST baseline."""
+
+    def snapshot_request(self, instrument: Instrument, key: SubscriptionKey) -> None:
+        self._check(instrument, key)
+        return None
+
+
+class _CompactDisplaySupervisor(_DisplaySupervisor):
+    """Production-only compact ownership with a one-way ordinary WS recovery."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._compact_faults = 0
+        self._compact_fault_epoch: int | None = None
+        self._compact_fallback = False
+
+    def _gap(self, reason: str) -> None:
+        # The base owner joins both producers and decode work before this final
+        # session boundary. Immediate _set_fault publications must not count a
+        # second failure or replace an adapter that a worker still owns.
+        super()._gap(reason)
+        if (
+            not self._compact_fallback
+            and self._compact_fault_epoch != self.epoch
+            and (
+                reason.startswith("decode:compact_")
+                or reason in ("ack_timeout", "valid_snapshot_timeout")
+            )
+        ):
+            self._compact_fault_epoch = self.epoch
+            # Deliberately cumulative for this owner: a valid seed/prefix does
+            # not erase repeated compact protocol failures.
+            self._compact_faults += 1
+
+    def _start_epoch(self, rest: bool) -> None:
+        if not self._compact_fallback and self._compact_faults >= 2:
+            # Keep the failed compact reducer through its invalidating gap and
+            # ordinary cooldown. Only the next authorized WS attempt cuts over;
+            # the base epoch boundary then clears book/queue and requires a seed.
+            self._authority.check(self.instrument.venue)
+            self.adapter = _DisplaySlowBookAdapter()
+            self._compact_fallback = True
+        super()._start_epoch(rest)
+
+    def _local(self, payload: Control | Gap) -> EventEnvelope:
+        if (
+            self._compact_fallback
+            and isinstance(payload, Control)
+            and payload.kind == "source_change"
+        ):
+            payload = replace(payload, reason_code="compact_protocol_fallback")
+        return super()._local(payload)
+
+
 class DisplayProfile:
     """Named venues must already be authorized by the calling human operator.
 
@@ -292,7 +349,26 @@ class DisplayProfile:
             self._display_book_executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="display-hyperliquid-book"
             )
-        return _DisplaySupervisor(
+        supervisor = _DisplaySupervisor
+        if (
+            not self.synthetic
+            and type(adapter) is HyperliquidAdapter
+            and not adapter.dex
+            and instrument.venue == "hyperliquid"
+            and instrument.api_family == "info"
+            and instrument.market_type == "perpetual"
+            and instrument.dex_namespace == "default"
+            and instrument.status == "active"
+            and instrument.metadata_status == "verified"
+            and instrument.lot_size is not None
+            and key
+            == SubscriptionKey.for_instrument(instrument, channel="book", depth=20)
+        ):
+            # Catalog adapters remain ordinary and stateless. Each admitted
+            # registry owner gets its own compact connection-local processor.
+            adapter = CompactBookAdapter()
+            supervisor = _CompactDisplaySupervisor
+        return supervisor(
             adapter,
             instrument,
             key,

@@ -89,6 +89,15 @@ Native depth and individual trades, where supplied, belong to explicitly selecte
 analytical subscriptions; their readiness is independent of quotes and candles.
 Missing, stale or unknown evidence stays unavailable—not zero or a silent substitute.
 
+**Hyperliquid display depth.** Eligible live default-perpetual analytical books use
+compact `l2` reconstruction, bounded to 20 levels per side—not full depth,
+sequence-verified continuity or exact event flow. Repeated qualifying protocol
+faults can select a fresh slow20 WebSocket replacement source within the same
+authority and limits; no REST baseline is used. Inspect **System → Channels →
+Selected primary · book → Native book feed** for the actual source and its limits.
+Spot, authored feeds and ordinary adapter/capture/replay contracts are unchanged.
+[Compact scope, recovery and evidence](docs/live-display/compact-l2.md).
+
 ### Public crypto coverage
 
 **Observed in private display, not a live availability guarantee.** One bounded
@@ -158,7 +167,7 @@ Enabling an option does not establish feed availability, trading eligibility or 
 | Coinbase | Core Advanced Trade spot `advanced-trade`; not the Coinbase Exchange API or analytical derivatives. Separate conditional `advanced-cde` quote-only watches are described above. |
 | Kraken | Spot WebSocket v2 `spot-v2`; subscribed-depth books, not futures. |
 | KuCoin | Classic spot `classic-spot`; bounded REST books/trades, no implemented WebSocket or continuous tape. |
-| Hyperliquid | `info` native spot and default perpetuals; slow20 bounded replacement books, not continuous full depth or exact event flow. Builder-perpetual channels unsupported where denomination is unresolved. Wrapped spot assets retain native identity. |
+| Hyperliquid | `info` native spot and default perpetuals; ordinary books use slow20 replacements. Eligible live display default-perpetual books use bounded compact `l2`, with guarded slow20 WebSocket fallback; neither proves full continuity or exact event flow. Builder-perpetual channels unsupported where denomination is unresolved. Wrapped spot assets retain native identity. |
 | Deribit | `jsonrpc-v2` BTC/ETH inverse perpetuals only; USD quote, native BTC/ETH settlement. No options or dated futures. |
 
 [Asian adapters](docs/ADAPTERS_ASIAN.md) · [USD adapters](docs/ADAPTERS_USD.md) · [Hyperliquid](docs/ADAPTER_HYPERLIQUID.md)

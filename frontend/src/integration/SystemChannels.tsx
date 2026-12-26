@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { Book, Frame, Reference, SubscriptionStatus } from '../api';
 import { useNativeTerminal } from './NativeContext';
-import { channelEvidenceScope, channelOperationalEvidence, frameCollectionState, nativeChannelKey, nativeChannelLabel, processingWaterfall } from './system-channels';
+import { bookSourceDisclosure, channelEvidenceScope, channelOperationalEvidence, frameCollectionState, nativeChannelKey, nativeChannelLabel, processingWaterfall } from './system-channels';
 import './system-channels.css';
 
 type ChannelRow = { id: string; label: string; venue: string | null; scope: 'primary'; channel: 'book' | 'trades' }
@@ -104,9 +104,11 @@ function RegistryEvidence({ status, selectedInstrument, publishedMonoNs }: { sta
 }
 
 function BookEvidence({ book }: { book: Book }) {
+  const sourceDisclosure = bookSourceDisclosure(book);
   return <>
     <dl className="sys-facts">
       <dt>Native book subscription key</dt><dd>{book.key ? JSON.stringify(book.key) : 'Unavailable'}</dd>
+      {sourceDisclosure && <><dt>Native book feed</dt><dd>{sourceDisclosure}</dd></>}
       <dt>Segment ID</dt><dd>{book.segment_id ?? 'Unavailable'}</dd>
       <dt>Book connection epoch</dt><dd>{book.connection_epoch ?? 'Unavailable'}</dd>
       <dt>Book metadata version</dt><dd>{book.metadata_version ?? 'Unavailable'}</dd>

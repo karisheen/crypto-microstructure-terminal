@@ -52,6 +52,18 @@ context, book readiness and owner/presentation health remain independent.
 
 See the [exact one-hour Hyperliquid BTC operator launch on port 8028](README.md#exact-three-venue-operator-launch-hyperliquid-btc-one-hour).
 No new acquisition, gate run or app visit was performed for this update.
+
+**Current implementation, not a new admission:** eligible live display
+default-perpetual depth-20 books use bounded compact `l2` reconstruction, with
+guarded slow20 WebSocket fallback after two qualifying faults. Neither path
+uses a REST baseline or bypasses refusal, expiry, shared limits or freshness
+requirements. Spot and ordinary adapter/capture/replay contracts are unchanged.
+**System → Channels → Selected primary · book → Native book feed** distinguishes
+compact reconstruction from `l2Book` replacement evidence; neither proves full
+continuity or exact event flow. See [compact scope, recovery and evidence](compact-l2.md).
+This changes no viewing, recording, research or publication permission and does
+not revise the historical implementation matrix or results below.
+
 The following original assessment is retained as historical evidence, not a
 current expansion or revocation of the separately described personal scope.
 

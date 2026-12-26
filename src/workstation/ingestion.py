@@ -693,8 +693,14 @@ class FeedSupervisor:
             self._last_missing_ordinal = max(self._last_missing_ordinal, ordinal)
 
     def _gap(self, reason: str) -> None:
-        # Producers have been joined by the session before recovery. Every queued
-        # frame discarded here is known lost normalization, not unknown history.
+        # Session recovery has joined producers and _process's decode worker.
+        # Do not retire adapter state in _set_fault: that can run while a worker
+        # still owns the clean prefix. A gap must retire it before any next input.
+        invalidate = getattr(self.adapter, "invalidate_connection", None)
+        if invalidate is not None:
+            invalidate()
+            self._acked = False
+        # Every queued frame discarded here is known lost normalization.
         while not self.queue.empty():
             self._record_loss(self.queue.get_nowait().ingest_ordinal)
         self.queued_bytes = 0
@@ -724,6 +730,12 @@ class FeedSupervisor:
         self._diagnostic(reason)
 
     def _start_epoch(self, rest: bool) -> None:
+        # The previous session, including cancelled decode work, is joined
+        # before the next owner can replace its connection-local processor.
+        invalidate = getattr(self.adapter, "invalidate_connection", None)
+        if invalidate is not None:
+            invalidate()
+            self._acked = False
         self.epoch += 1
         self.segment_id = SegmentId(str(uuid4()))
         self.connection_id = str(uuid4())
@@ -1157,7 +1169,10 @@ class FeedSupervisor:
         try:
             async with self.ws_connect(
                 endpoint,
-                max_size=MAX_MARKET_DATA_BYTES,
+                max_size=min(
+                    MAX_MARKET_DATA_BYTES,
+                    getattr(self.adapter, "max_frame_bytes", MAX_MARKET_DATA_BYTES),
+                ),
                 max_queue=1,
                 open_timeout=self.config.ack_timeout,
                 ping_interval=self.config.heartbeat_interval,

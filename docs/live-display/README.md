@@ -554,6 +554,14 @@ qualification. No new probes or unattended acquisition are authorized here.
 
 ### System → Channels: locating a delay
 
+Select **Selected primary · book**, not just the registry's book stream, to read
+**Native book feed**. **Compact L2** means bounded reconstruction with unavailable
+order counts/sequence and no full continuity; **replacement snapshots (l2Book)**
+identifies the replacement source, not proof of a fallback history. The same
+receipt shows source mode, subscribed/retained depth, full-depth flag, connection
+epoch, lifecycle/integrity and quality reasons. Missing evidence is unavailable,
+not an assumed compact or healthy book. See [compact scope and recovery](compact-l2.md).
+
 **System → Channels** separates raw receive age from accepted book age, measured
 at the **backend frame**, and shows analytical queue depth **per stream**.
 These are diagnostic snapshots, not continuously refreshed browser clocks.
@@ -601,6 +609,25 @@ The [adapter guide](../ADAPTER_HYPERLIQUID.md) explains native instruments and p
 Named catalog/display discovery uses only `spotMeta` and `meta`; missing
 `collateralToken` fails closed (the official metadata example does not guarantee it).
 Ordinary discovery retains a historical fallback, not allowed for named/display use.
+
+**Current live book scope:** active, verified default perpetuals with known lot
+size use compact `l2` for exact native depth-20, unaggregated analytical book
+subscriptions, including eligible comparisons. Reconstruction is bounded to
+20 levels per side, with a matching ACK and fresh snapshot seed on each
+connection; it supplies neither order counts, sequence-verified continuity nor
+exact event flow. Spot, authored feeds, other depths/aggregations and ordinary
+adapter/capture/replay contracts are unchanged. Quote watches remain separate.
+
+After two qualifying compact decode/ACK-timeout/snapshot-timeout faults in
+distinct epochs for that book owner, the next authorized WebSocket attempt
+switches one-way to slow20 `l2Book` replacements. Invalidated depth stays
+unavailable until the new source is ready; ordinary cooldown and fresh
+source/epoch/seed requirements apply. Neither compact nor this fallback uses a
+REST baseline. Closure or denial alone does not select fallback; refusal,
+expiry, shared traffic limits and the five-second freshness boundary remain in
+force. This is current-state recovery, not repaired history or an availability
+guarantee. [Compact scope, recovery and qualification evidence](compact-l2.md)
+is separate from the historical observations above and grants no permission.
 
 If independently permitted, three default BTC/ETH/SOL perpetual watches add
 **one quote socket, six topics** (`bbo` plus `activeAssetCtx` per instrument).

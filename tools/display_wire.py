@@ -5,12 +5,14 @@ constructs normalized events, changes feed quality, or opens an upstream socket.
 """
 
 import asyncio
+import base64
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from itertools import islice
 import json
+import re
 import time
 import zlib
 
@@ -110,6 +112,8 @@ class _Lane:
     depth: int = 0
     initial: bool = True
     previous: tuple[dict[Decimal, Decimal], ...] = ()
+    compact_time_ms: int = -1
+    compact_compressed: bool = False
 
 
 class _Market:
@@ -319,6 +323,22 @@ class _Market:
             if set(subscription) != {"type"}:
                 raise ValueError("unsupported reference namespace")
             lanes = [_Lane(channel, "")]
+        elif channel == "l2":
+            symbol = subscription.get("c")
+            if (
+                set(subscription) != {"type", "c"}
+                or not isinstance(symbol, str)
+                or re.fullmatch(r"[A-Za-z0-9]{1,256}", symbol) is None
+            ):
+                raise ValueError("unsupported Hyperliquid compact subscription")
+            symbol = self.symbols([symbol])[0]
+            instrument = self.instruments[symbol]
+            if (
+                instrument.market_type != "perpetual"
+                or instrument.dex_namespace != "default"
+            ):
+                raise ValueError("compact depth requires a default perpetual")
+            lanes = [_Lane(channel, symbol, 20)]
         else:
             allowed = {"type", "coin"}
             depth = 0
@@ -456,26 +476,63 @@ class _Market:
                 }
             )
         else:
-            await self.send(
-                {
-                    "channel": "l2Book",
-                    "data": {
-                        "coin": lane.symbol,
-                        "time": ns // 1_000_000,
-                        "levels": [
-                            [
-                                {
-                                    "px": format(p, ".0f"),
-                                    "sz": format(q, "f"),
-                                    "n": 1 + index % 5,
-                                }
-                                for index, (p, q) in enumerate(side.items())
-                            ]
-                            for side in levels
-                        ],
-                    },
+            data: dict[str, object]
+            compact = lane.channel == "l2"
+            timestamp = ns // 1_000_000
+            if compact:
+                timestamp = max(timestamp, lane.compact_time_ms + 1)
+            if compact and not lane.initial:
+                # Removal indices refer to the preceding native side, not to
+                # positions after earlier removals. Upserts are absolute sizes.
+                diff = {
+                    "c": lane.symbol,
+                    "t": timestamp,
+                    "r": [
+                        [
+                            index
+                            for index, price in enumerate(before)
+                            if price not in after
+                        ]
+                        for before, after in zip(lane.previous, levels)
+                    ],
+                    "l": [
+                        [
+                            {"p": format(price, "f"), "s": format(quantity, "f")}
+                            for price, quantity in after.items()
+                            if before.get(price) != quantity
+                        ]
+                        for before, after in zip(lane.previous, levels)
+                    ],
                 }
-            )
+                if lane.compact_compressed:
+                    compressor = zlib.compressobj(wbits=-15)
+                    encoded = compressor.compress(_wire(diff).encode("utf-8"))
+                    encoded += compressor.flush()
+                    data = {"c": base64.b64encode(encoded).decode("ascii")}
+                else:
+                    data = {"u": diff}
+                lane.compact_compressed = not lane.compact_compressed
+            else:
+                snapshot = {
+                    "coin": lane.symbol,
+                    "time": timestamp,
+                    "levels": [
+                        [
+                            {
+                                "px": format(p, ".0f"),
+                                "sz": format(q, "f"),
+                                "n": 1 + index % 5,
+                            }
+                            for index, (p, q) in enumerate(side.items())
+                        ]
+                        for side in levels
+                    ],
+                }
+                data = {"s": snapshot} if compact else snapshot
+            await self.send({"channel": "l2" if compact else "l2Book", "data": data})
+            if compact:
+                lane.previous = levels
+                lane.compact_time_ms = timestamp
 
     async def trades(self, lane: _Lane, instrument: Instrument, ns: int) -> None:
         history = lane.initial and self.venue in ("kraken", "coinbase")

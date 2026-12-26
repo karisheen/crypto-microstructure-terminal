@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Analytics, Book, Frame, ProcessingObservation, SubscriptionStatus } from './api.ts';
-import { channelEvidenceScope, channelOperationalEvidence, frameCollectionState, nativeChannelKey, nativeChannelLabel, processingWaterfall } from './integration/system-channels.ts';
+import { bookSourceDisclosure, channelEvidenceScope, channelOperationalEvidence, frameCollectionState, nativeChannelKey, nativeChannelLabel, processingWaterfall } from './integration/system-channels.ts';
 
 function subscription(): SubscriptionStatus {
   return {
@@ -161,6 +161,53 @@ function frame(): Frame {
     telemetry: { published_mono_ns: '0', queue_depth: 0, queue_highwater: 0, coalesced: 0, overflows: 0, ack_expired: 0, ingestion: [],
       observer_duration_ms: null, queue_wait_ms: null, publish_to_ack_upper_bound_ms: null, browser_receive_to_paint_ms: null } };
 }
+
+test('compact disclosure requires explicit native feed and unavailable order counts', () => {
+  const input = book();
+  input.key = { ...subscription().key, venue: 'hyperliquid' };
+  input.quality.source_mode = 'ws_delta';
+  assert.equal(bookSourceDisclosure(input), null);
+  input.quality.coverage.source_aggregation = [['feed', 'l2']];
+  assert.equal(bookSourceDisclosure(input), null);
+  input.quality.coverage.source_aggregation.push(['order_counts', 'available']);
+  assert.equal(bookSourceDisclosure(input), null);
+  input.quality.coverage.source_aggregation = [['feed', 'l2'], ['order_counts', 'unavailable']];
+  assert.equal(bookSourceDisclosure(input), 'Compact L2 · bounded reconstruction; order counts and sequence unavailable; no full continuity.');
+  input.quality.lifecycle = 'stale';
+  assert.match(bookSourceDisclosure(input)!, /no full continuity/);
+  input.key.venue = 'other';
+  assert.equal(bookSourceDisclosure(input), null);
+  input.key.venue = 'hyperliquid';
+  input.key.channel = 'trades';
+  assert.equal(bookSourceDisclosure(input), null);
+  delete input.key;
+  assert.equal(bookSourceDisclosure(input), null);
+});
+
+test('ordinary l2Book disclosure requires its explicit native snapshot profile, not fallback inference', () => {
+  const input = book();
+  input.key = { ...subscription().key, venue: 'hyperliquid' };
+  input.quality.source_mode = 'ws_snapshot';
+  assert.equal(bookSourceDisclosure(input), null);
+  for (const fast of ['false', 'true']) {
+    input.quality.coverage.source_aggregation = [['fast', fast]];
+    assert.equal(bookSourceDisclosure(input), 'Hyperliquid · replacement snapshots (l2Book)');
+  }
+  input.quality.source_mode = 'ws_delta';
+  assert.equal(bookSourceDisclosure(input), null);
+  input.quality.source_mode = 'ws_snapshot';
+  input.quality.coverage.source_aggregation = [['fast', 'unknown']];
+  assert.equal(bookSourceDisclosure(input), null);
+  input.quality.coverage.source_aggregation = [['fast', 'false'], ['feed', 'l2']];
+  assert.equal(bookSourceDisclosure(input), null);
+  input.quality.coverage.source_aggregation = [['fast', 'false'], ['feed', 'other']];
+  assert.equal(bookSourceDisclosure(input), null);
+  input.quality.coverage.source_aggregation = [['fast', 'false']];
+  input.key.venue = 'other';
+  assert.equal(bookSourceDisclosure(input), null);
+  delete input.key;
+  assert.equal(bookSourceDisclosure(input), null);
+});
 
 test('book and tape absence are independent of observed empty bounded collections', () => {
   const input = frame();
