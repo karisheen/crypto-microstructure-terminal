@@ -100,7 +100,8 @@ No unsupported maximum-size or account-dependent constraint is synthesized.
 
 ## Channels and bounded book evidence
 
-Use `SubscriptionKey.for_instrument(instrument, channel=...)` with these channels:
+The ordinary adapter uses `SubscriptionKey.for_instrument(instrument, channel=...)`
+with these channels; the live display's compact selection is described below:
 
 | Channel | WebSocket | Info fallback | Normalized payload |
 | --- | --- | --- | --- |
@@ -109,7 +110,7 @@ Use `SubscriptionKey.for_instrument(instrument, channel=...)` with these channel
 | `reference` | `allMids` (deprecated) | `allMids` | `ReferencePrice(kind="mid")` |
 | `context` | `activeAssetCtx` (spot response: `activeSpotAssetCtx`) | `metaAndAssetCtxs` / `spotMetaAndAssetCtxs` | `AssetContext` |
 
-The default book is **slow20**, a bounded replacement of up to twenty levels per
+The ordinary adapter's default book is **slow20**, a bounded replacement of up to twenty levels per
 side, pushed on a block when at least **0.5 seconds since the last push** has
 elapsed—not a guarantee of one push every 0.5 seconds. Depth may be omitted or
 set to 20. Omitted depth resolves to the effective reconstruction bound of 20
@@ -124,8 +125,9 @@ locked, duplicate-price, off-lot, invalid-price and oversized books fail closed.
 The feed promises neither a sequence nor checksum; no delta or exact-event-flow
 capability is advertised. Central `event_ofi` eligibility therefore rejects it.
 Snapshot-difference analytics must remain separately labeled estimates.
-The newer incremental `l2` channel is distinct from `l2Book` and is unsupported;
-it is not silently selected or interpreted as replacement snapshots.
+The compact incremental `l2` channel is distinct from `l2Book`: eligible live
+display books use the separately scoped reconstruction below, not this ordinary
+adapter's snapshot decoder.
 
 Fast5 is implemented and covered by authored inputs, but its `fast` option is
 not listed in the current official WebSocket subscription documentation. It is
@@ -153,6 +155,36 @@ Book subscription acknowledgements compare effective options: omitted
 `fast` is equivalent to `false`. Coin, channel and any requested nondefault
 aggregation must still match; malformed option types and unknown fields fail.
 These semantic defaults do not alter the original subscription key or raw frame.
+
+### Live display compact depth
+
+The non-authored display selects compact `l2` for active, verified **default
+perpetuals** with known lot size and an exact native **depth-20, unaggregated**
+book subscription. This includes eligible analytical comparisons, not quote
+watches. Spot, builder products, other depths/aggregations, authored feeds and
+ordinary adapter/capture/replay contracts are unchanged. Compact has no REST
+baseline. Each connection requires its own matching ACK and snapshot seed;
+plain or compressed updates reconstruct at most 20 levels per side with exact
+Decimal validation. Invalid input, including equal or backward venue time,
+invalidates the chain. Venue time is not a sequence; order counts are unavailable,
+and neither full continuity nor exact event-flow eligibility is established.
+
+After **two qualifying faults in distinct connection epochs**, accumulated for
+that book owner, the next permitted WebSocket attempt switches one-way to slow20
+`l2Book`. Qualifying faults are compact decode failures, ACK timeout or valid
+snapshot timeout—not ordinary closure or provider denial. The failed book is
+invalidated; ordinary cooldown, fresh source/epoch and snapshot requirements
+still apply. This fallback has **no REST baseline**, never bypasses a refusal,
+expiry or shared budget, and does not reconstruct missing history.
+
+Inspect **System → Channels → Selected primary · book → Native book feed**:
+compact is labeled **Compact L2** with its bounded-reconstruction, unavailable
+order-count/sequence and no-full-continuity limits; `l2Book` is labeled
+**replacement snapshots**. Check source mode, subscribed/retained depth,
+full-depth flag, epoch, lifecycle/integrity and quality reasons alongside it.
+The snapshot label alone does not prove that fallback occurred. Missing book
+evidence remains unavailable; fresh BBO, tape, context or raw receipt cannot
+qualify it. See [compact scope, recovery and qualification evidence](live-display/compact-l2.md).
 
 ## Trades and reconnect deduplication
 
