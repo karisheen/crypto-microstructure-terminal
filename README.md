@@ -299,6 +299,9 @@ books, not UI performance.
 [API](docs/API.md) · [Analytics](docs/ANALYTICS.md) · [Terminal controls](docs/TERMINAL.md) · [Auction desk guide](docs/trader-first-terminal/README.md) · [Chart desk guide](docs/analytical-workstation-pr91/README.md) ·
 [Stability review](docs/STABILITY_REVIEW.md) · [Readiness and limits](docs/READINESS.md)
 
+The [retained trade benchmark](docs/CORE_PERFORMANCE.md#retained-trade-processing)
+separates appending prints from retiring history and rebuilding studies.
+
 ### Credits and licenses
 
 The order-flow frontend adapts **zadescoxp and contributors' [order-flow-screener](https://github.com/zadescoxp/order-flow-screener)**

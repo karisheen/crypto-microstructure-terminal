@@ -73,6 +73,34 @@ In one Intel Mac Chromium run, the first qualifying rendered context took
 that same start. There were no browser errors or remaining owners. This
 checks the observer, not an application speedup or exchange-to-paint delay.
 
+## Retained trade processing
+
+From `frontend/` in each locked checkout, use Node 22.22 and the same
+benchmark file from the newer tree:
+
+```sh
+node --import tsx /absolute/path/to/tools/benchmark_bridge.mts
+```
+
+Compare the `proof` objects, including native tape order and study state,
+before interpreting `wall_ns`. Each trial starts with a new store seeded
+in advancing pages of up to 1,000 synthetic trades and 20 levels of depth
+per side. The timed operation is `NativeMarketBridge.accept`.
+
+| Target after 3,200 retained trades | Base p50 / p95 (ms) | Reuse p50 / p95 (ms) |
+| --- | ---: | ---: |
+| Append eight | 0.374 / 0.677 | 0.202 / 0.317 |
+| Retire four, no arrivals | 5.914 / 7.816 | 4.837 / 6.930 |
+| Retire eight and append eight | 5.977 / 8.482 | 4.813 / 7.425 |
+
+Intel i5-7360U, frontend at `d0e9417` versus the trade changes, two ABBA
+blocks of fresh processes, one excluded call then 11 warm trials per
+process. Quantiles are nearest ranks pooled over 44 samples per arm.
+At 128 retained rows, retirement p95 instead rose from 0.629 to 0.967 ms.
+Rollover still replays surviving trades in order. Browser startup and input
+response varied in both directions: these numbers do not measure what
+reaches the screen or how quickly an exchange delivers data.
+
 ## Phase IV.7 — Synthetic stabilization boundaries
 
 Prior source: main `37219e4ed58841e719e39764adc67856e3fb34fe` **plus local

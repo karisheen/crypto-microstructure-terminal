@@ -131,7 +131,8 @@ export function applyTradeToCandle(
   candle: FootprintCandle,
   trade: NormalizedTrade,
   tickSize: number,
-  imbalanceThreshold: number
+  imbalanceThreshold: number,
+  pendingPrices?: Set<number>
 ): FootprintCandle {
   const roundedPrice = roundToTick(trade.price, tickSize);
 
@@ -206,6 +207,7 @@ export function applyTradeToCandle(
     candle.maxVolumeAtLevel = level.totalVolume;
   }
 
+  pendingPrices?.add(roundedPrice);
   return candle;
 }
 

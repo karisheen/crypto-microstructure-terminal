@@ -3,7 +3,7 @@
 import type { StoreApi } from "zustand";
 import { MAX_CANDLES, MAX_FLOW_BARS, type TerminalStore } from "@/lib/store/terminalStore";
 import type { FlowBar, FootprintCandle, FootprintLevel, NormalizedTrade, SessionStats } from "@/lib/types/market";
-import { applyTradeToCandle, applyZScores, computeZScoreBaseline, createEmptyCandle, getCandleOpenTime, roundToTick, type ZScoreBaseline } from "@/lib/engine/orderFlowEngine";
+import { applyTradeToCandle, applyZScores, computeZScoreBaseline, createEmptyCandle, getCandleOpenTime, type ZScoreBaseline } from "@/lib/engine/orderFlowEngine";
 import { applyTradeToSession, createFlowBar, createSessionStats } from "@/lib/engine/analytics";
 
 /** Subtract exact epoch nanoseconds before projecting to display milliseconds. */
@@ -97,9 +97,8 @@ export class DisplayStudies {
       this.flushScores();
       this.baseline = undefined;
     }
-    applyTradeToCandle(candle, trade, settings.tickSize, settings.imbalanceThreshold);
+    applyTradeToCandle(candle, trade, settings.tickSize, settings.imbalanceThreshold, this.pendingPrices);
     this.pendingScore = candle;
-    this.pendingPrices.add(roundToTick(trade.price, settings.tickSize));
     if (late) this.flushScores();
     this.session ??= createSessionStats(trade.timestamp, trade.price);
     applyTradeToSession(this.session, trade.price, trade.quantity, trade.side, nativeTradeLagMs(trade));
