@@ -234,6 +234,22 @@ Python serves the frontend; Ctrl-C stops it.
 See [historical source and method](docs/live-display/reservoir.md),
 [development setup](docs/DEVELOPMENT.md) and [display controls](docs/live-display/README.md).
 
+**Optional macOS startup preparation.** After the locked Python 3.13 sync above,
+run once from the checkout root, before a later launch:
+
+```sh
+(
+  unset PYTHONPYCACHEPREFIX
+  .venv/bin/python -m compileall -j 1 -q --invalidation-mode checked-hash \
+    .venv/lib/python3.13/site-packages src tools
+)
+```
+
+Use only trusted source and dependencies. This prepares bytecode; it does not
+start services, configure autostart or become a launch/CI gate. Checked hashes
+detect source changes, not whether code is trustworthy. See the
+[measured startup scope](docs/CORE_PERFORMANCE.md#optional-checked-hash-startup-preparation).
+
 **Display-only** is volatile and read-only: quotes, book/tape, studies, registered replay
 and stateless hypothetical costs/proposal-risk calculations via API. Recording, raw export,
 Paper, journal and research execution stay unavailable, including in demo/replay.
@@ -301,6 +317,10 @@ books, not UI performance.
 
 The [retained trade benchmark](docs/CORE_PERFORMANCE.md#retained-trade-processing)
 separates appending prints from retiring history and rebuilding studies.
+Newer [catalog and exact retained-tick measurements](docs/CORE_PERFORMANCE.md#local-startup-and-exact-frontend-work)
+separate local search work, study reconstruction and optional startup preparation.
+They are bounded offline comparisons, not per-key screen, production-capacity or
+live-delivery guarantees.
 
 ### Credits and licenses
 

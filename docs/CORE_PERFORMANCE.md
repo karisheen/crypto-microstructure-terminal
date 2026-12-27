@@ -13,6 +13,193 @@ compare `b8106040` with the final qualified application, including real browser
 replay returns, renderer traces, task latency and advancing controls. The
 component comparisons below deliberately have different bases and populations.
 
+## Local startup and exact frontend work
+
+These three comparisons isolate different work: optional Python bytecode
+preparation, local catalog operations and exact tick-rounding reuse during
+retained-trade processing. They do not share a sample population. Measurements
+below used an Intel i5-7360U Mac and Node 22.22.0; startup used locked Python
+3.13.5 and the matching Playwright Chromium. No live feed is involved. None
+changes launch requirements, CI contracts, freshness rules or exactness checks.
+
+### Optional checked-hash startup preparation
+
+After the [locked Python 3.13 setup](../README.md#fresh-checkout), optionally
+prepare bytecode from the checkout root on macOS:
+
+```sh
+(
+  unset PYTHONPYCACHEPREFIX
+  .venv/bin/python -m compileall -j 1 -q --invalidation-mode checked-hash \
+    .venv/lib/python3.13/site-packages src tools
+)
+```
+
+Use trusted source and locked dependencies only. A checked hash detects a
+source change; it does not authenticate source or bytecode. This is explicit
+installation-time work, not a launcher prerequisite, recurring launch step,
+CI gate or autostart configuration. It starts no service and adds no dependency.
+Normal launches remain valid without it. Python's `-B` prevents writing new
+bytecode during launch but does not prevent reading valid prepared bytecode.
+
+A and B used the **same `f27a125` source**, without and with prepared bytecode.
+Eight authored Chromium windows ran **BAABABBA**, four per arm, with **no
+additional host swapout pages during those windows**. Medians, milliseconds:
+
+| Startup boundary | A: unprepared | B: prepared |
+| --- | ---: | ---: |
+| Backend spawn → healthy backend | 2024 | 1201 |
+| Backend spawn → exact native DOM + two rAF opportunities | 3460 | 2636 |
+| Navigation start → exact native DOM + two rAF opportunities | 1430 | 1431 |
+
+Launch timing starts at backend spawn **after Chromium setup**, and includes
+backend health/source-safety checks. The native DOM observation must join the
+admitted session/generation; two animation-frame opportunities are not GPU
+completion. The essentially unchanged navigation interval does not establish
+a frontend startup improvement. Two earlier, smaller four-window groups had
+host memory pressure; they are not pooled into this table. No cold-OS-cache,
+general browser, switching or live-latency improvement is established.
+
+To measure an authored startup after building the locked frontend, use the
+existing observer from the checkout root, with a new output directory outside
+the checkout on every invocation:
+
+```sh
+out="$(mktemp -d)/startup"
+UV_PROJECT_ENVIRONMENT="$PWD/.venv" node tools/measure_display.mjs --output "$out"
+```
+
+For a preparation comparison, use two otherwise identical source checkouts
+and separately synced environments, prepare only B, and alternate fresh
+observer invocations in BAABABBA order. Keep the frontend assets, interpreter,
+browser version and machine unchanged; record host pressure alongside each
+window. Keep all windows and report preparation cost separately from launch.
+This command performs the existing offline observation, not a new launch gate.
+
+### Catalog construction and search reuse
+
+Catalog work avoids repeated symbol normalization, redundant single-term
+compound matching and unnecessary rank maps. Exact native identity, economic
+cohorts, relevance order and frozen decimal sorting remain authoritative.
+A search result is not a subscription or evidence that a market is available.
+
+A is `f27a125`; B adds the catalog changes. Both used the identical
+`tools/benchmark_catalog.mts` driver from the newer checkout, invoked from each
+checkout's `frontend/`. **ABBA means two fresh processes per arm**. Each process
+records seven calibrated warm batches per case; first invocation and
+calibration are excluded. Each table entry is the median of the two process
+medians of per-operation wall time, not a pooled browser percentile.
+
+| Operation | 52 listings A → B (ms) | 10,000 listings A → B (ms) |
+| --- | ---: | ---: |
+| Build catalog | 0.2213 → 0.1274 | 57.570 → 51.665 |
+| Browse, no query | 0.0033 → 0.0033 | 0.539 → 0.552 |
+| Query `HYPE` | 0.0395 → 0.0099 | 11.067 → 4.088 |
+| Exact native ID query | 0.0475 → 0.0125 | 10.950 → 4.671 |
+| Frozen decimal sort, descending | 0.0428 → 0.0318 | 16.723 → 8.552 |
+
+All 42 case outputs matched across arms, including ordered IDs, groups,
+cohorts, labels and native symbols. The driver checks original native-item
+identity and unchanged input rows, filters and frozen sort values. Cases also
+cover typed prefixes, compound/separator queries, misses, blocked/unavailable
+filters, exact decimal ties and missing values. Fixtures and output checks
+are outside the timed batches; wall and process CPU measurements are separate.
+
+The 52-listing fixture is representative synthetic input, not a measured
+native listing count; 10,000 is a stress fixture. Browse did not improve at
+52 and worsened slightly at 10,000. These are **local function timings, not
+per-keystroke screen response**, DOM rendering, network or venue performance.
+
+For sibling, locked checkouts named `baseline/` (`f27a125`) and `candidate/`,
+run from their parent directory. The same newer driver loads application
+modules relative to each process's `frontend/` working directory:
+
+```sh
+out="$(mktemp -d)"
+run=0
+for arm in A B B A; do
+  run=$((run + 1))
+  tree=baseline
+  [ "$arm" = A ] || tree=candidate
+  (cd "$tree/frontend" &&
+    node --import tsx ../../candidate/tools/benchmark_catalog.mts) \
+    > "$out/catalog-$run-$arm.json" || exit 1
+done
+```
+
+The driver also accepts `--size=52` or `--size=10000` and, for example,
+`--case=typed_hype` for a scoped follow-up. Compare complete ordered outputs
+and fixture identities before interpreting timings; retain each process's
+seven batch samples and CPU values.
+
+### Exact retained-tick reuse
+
+Study reconstruction reuses tick-rounded numeric results within a study
+instance, bounded to **2,048 entries**, and invalidates that reuse when the
+tick size changes. It does not cache native trade rows or approximate
+`Number(toFixed(...))` rounding. Signed zero, exceptional numeric inputs,
+pending updates, native timestamps and ordered surviving trades retain their
+existing semantics. Retiring history still rebuilds studies in order.
+
+A **separate synthetic bridge comparison**, `f27a125` versus exact tick reuse,
+ran **ABBAABBA**, four fresh processes per arm. One first invocation per case
+was excluded; each process supplied 11 warm observations. These are **pooled
+nearest-rank p50/p95 over 44 warm observations per arm per case**, not the
+catalog's medians of process medians and not startup windows.
+
+| Bridge operation | Retained rows before | A p50 / p95 (ms) | B p50 / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Append eight | 128 | 0.186 / 0.380 | 0.178 / 0.370 |
+| Retire four, no arrivals | 128 | 0.410 / 0.458 | 0.362 / 0.436 |
+| Retire eight and append eight | 128 | 0.362 / 0.520 | 0.325 / 0.406 |
+| Append eight | 3200 | 0.163 / 0.179 | 0.160 / 0.212 |
+| Retire four, no arrivals | 3200 | 4.847 / 11.897 | 3.922 / 9.355 |
+| Retire eight and append eight | 3200 | 4.362 / 7.901 | 3.440 / 7.354 |
+
+The append p95 at 3,200 rows **worsened**. Faster median reconstruction is not
+a universal tail improvement, allocation claim or screen-response guarantee.
+Exact state/domain proofs, native tape order, admission/cursor identities and
+retained ledger/time proofs matched in the separate comparison. These values
+must not be pooled with the older [retained trade results](#retained-trade-processing)
+below or attributed to the startup preparation.
+
+The public `tools/benchmark_bridge.mts` reproduces the 128/3,200-row workload
+families and exact checks; it is not the driver that generated the separate
+table above. From the same sibling checkout layout, run:
+
+```sh
+out="$(mktemp -d)"
+run=0
+for arm in A B B A A B B A; do
+  run=$((run + 1))
+  tree=baseline
+  [ "$arm" = A ] || tree=candidate
+  (cd "$tree/frontend" &&
+    node --import tsx ../../candidate/tools/benchmark_bridge.mts) \
+    > "$out/bridge-$run-$arm.json" || exit 1
+done
+```
+
+Each public-driver trial creates a new store, seeds advancing pages of at most
+1,000 synthetic trades with 20 book levels per side, and times only the target
+`NativeMarketBridge.accept` burst. Setup, seed pages, assertions and digests
+are excluded. The first invocation is untimed, followed by 11 warm trials.
+Every trial checks acceptance, exact retained count, native tape content/order,
+cursor/highwater, instrument IDs, unknown-side counts and book depth.
+Full before/after state and domain proofs are captured for the untimed and
+final warm trials, preserving binary64 bits and collection order. Compare
+those proofs across arms before comparing `wall_ns`; unchanged-frontier
+empty pages must leave the observer state unchanged. This command measures
+neither transport nor browser rendering.
+
+## Historical measurements and implementation notes
+
+All measurements in the remaining sections retain their original milestone
+scope, baselines and environments. They are historical results, not reruns of
+the local startup, catalog or retained-tick comparisons above, and must not be
+pooled with them. Existing reproduction commands and correctness contracts
+remain applicable to their stated workloads.
+
 ## Fixed tick and lot validation
 
 Fixed increments are checked once when an instrument is constructed and
@@ -79,7 +266,7 @@ From `frontend/` in each locked checkout, use Node 22.22 and the same
 benchmark file from the newer tree:
 
 ```sh
-node --import tsx /absolute/path/to/tools/benchmark_bridge.mts
+node --import tsx ../tools/benchmark_bridge.mts
 ```
 
 Compare the `proof` objects, including native tape order and study state,

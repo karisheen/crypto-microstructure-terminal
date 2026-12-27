@@ -4,8 +4,8 @@ import type { Instrument, NativeMarketBook, NativeMarketBoundary, NativeMarketDa
 import { createTerminalStore } from './orderflow/lib/store/terminalStore';
 import { compareCursor, drainNativeMarketData, NativeMarketBridge } from './orderflow/lib/session/NativeMarketBridge';
 import { displayCohort, displayQuoteEligible } from './orderflow/lib/config/instruments';
-import { createEmptyCandle, getCandleOpenTime } from './orderflow/lib/engine/orderFlowEngine';
-import type { Timeframe } from './orderflow/lib/types/market';
+import { applyTradeToCandle, createEmptyCandle, createTickRounder, getCandleOpenTime, roundToTick } from './orderflow/lib/engine/orderFlowEngine';
+import type { NormalizedTrade, Timeframe } from './orderflow/lib/types/market';
 import { resampleBars, rollingRealizedVolatility, rollingVolumeZScores, secondsPerYear } from './orderflow/lib/engine/analytics';
 
 const primary: Instrument = {
@@ -1270,11 +1270,51 @@ test('late baseline volume invalidates cached Z scores including zero variance t
   assert.equal(store.getState().currentCandle?.levels.get(101)?.zScore, -2);
 });
 
+test('reused tick rounding preserves exact footprint values and pending keys at numeric boundaries', () => {
+  const roundPrice = createTickRounder();
+  const otherRoundPrice = createTickRounder();
+  const input: NormalizedTrade = {
+    id: 'rounding', venue: 'one', symbol: 'BTC-USD', timestamp: 1_700_000_040_123,
+    localTimestamp: 1_700_000_040_123, price: 0, quantity: 1, quoteVolume: null,
+    side: 'buy', marketType: 'spot',
+  };
+  for (const tickSize of [0.05, 0.25, 0.1, 1e-12, Number.MIN_VALUE, 1e308,
+    Number.MAX_VALUE, 0, -0, -1, NaN, Infinity, -Infinity, 0.05]) {
+    const prices = [-2 * tickSize, -tickSize, -tickSize / 2, -0, 0, tickSize / 2, tickSize,
+      100.051, 100.061, 100.074, -100.061, Number.MIN_VALUE, -Number.MIN_VALUE,
+      Number.MAX_VALUE, -Number.MAX_VALUE, NaN, Infinity, -Infinity];
+    for (let pass = 0; pass < 2; pass++) {
+      for (const price of prices) {
+        input.price = price;
+        const expected = createEmptyCandle(1_700_000_040_000, '1m');
+        const actual = createEmptyCandle(1_700_000_040_000, '1m');
+        const expectedPending = new Set<number>(), actualPending = new Set<number>();
+        applyTradeToCandle(expected, input, tickSize, 3, expectedPending);
+        // Interleave another owner and tick without sharing any cached trade state.
+        assert.equal(otherRoundPrice(price, 0.025), roundToTick(price, 0.025));
+        assert.equal(roundPrice(price, tickSize), roundToTick(price, tickSize));
+        applyTradeToCandle(actual, input, tickSize, 3, actualPending, roundPrice);
+        assert.deepEqual(actual, expected);
+        assert.deepEqual(actualPending, expectedPending);
+      }
+    }
+  }
+  // A broad price sweep must not change a revisited level after bounded reuse.
+  for (let index = 0; index < 5000; index++) {
+    const price = 100 + index * 0.05;
+    assert.equal(roundPrice(price, 0.05), roundToTick(price, 0.05));
+  }
+  assert.equal(roundPrice(100.061, 0.05), 100.05);
+  assert.equal(roundPrice(100.061, 0.1), 100.1);
+  assert.equal(roundPrice(100.061, 0.05), 100.05);
+});
+
 test('fractional native prices score exact footprint keys before and after late baseline mutations', () => {
   const { store, bridge } = setup();
   store.getState().setTimeframe('1m'); bridge.configure();
   const origin = 1_700_000_040_000_000_000n;
   const low = '100.06100000000000000001', high = '100.11200000000000000001';
+  const repeatedLow = '100.07100000000000000001';
   const row = (event: number, second: number, price: string, volume: number) => trade(event, {
     display_time_ns: String(origin + BigInt(second) * 1_000_000_000n),
     base_quantity: String(volume), trade: { ...trade(event).trade, price },
@@ -1285,19 +1325,30 @@ test('fractional native prices score exact footprint keys before and after late 
   assert.deepEqual(store.getState().currentCandle?.sortedPrices, [100.05, 100.1]);
   assert.equal(store.getState().currentCandle?.levels.get(100.05)?.zScore, 2);
   assert.equal(store.getState().currentCandle?.levels.get(100.1)?.zScore, 0);
-  bridge.accept(page([row(4, 61, low, 1), row(5, 1, high, 2)], { display_frontier_ns: frontier }));
+  bridge.accept(page([row(4, 61, repeatedLow, 1), row(5, 1, high, 2)], { display_frontier_ns: frontier }));
   // Pending current work is scored before the late print changes the baseline.
   assert.equal(store.getState().currentCandle?.levels.get(100.05)?.zScore, 3);
   assert.equal(store.getState().currentCandle?.levels.get(100.1)?.zScore, 0);
   assert.equal(store.getState().candles[0]?.levels.get(100.05)?.zScore, -1);
   assert.equal(store.getState().candles[0]?.levels.get(100.1)?.zScore, 1);
-  bridge.accept(page([row(6, 61, low, 1)], { display_frontier_ns: frontier }));
+  bridge.accept(page([row(6, 61, repeatedLow, 1)], { display_frontier_ns: frontier }));
   assert.equal(store.getState().currentCandle?.levels.get(100.05)?.zScore, 1.5);
   assert.equal(store.getState().currentCandle?.levels.get(100.1)?.zScore, -0.5);
   assert.equal(store.getState().currentCandle?.levels.get(100.05)?.isHighVolume, false);
   assert.equal(store.getState().currentCandle?.volume, 8);
   assert.equal(store.getState().session?.trades, 7);
-  assert.equal(store.getState().recentTrades[0]?.native?.trade.price, low);
+  assert.equal(store.getState().currentCandle?.close, Number(repeatedLow));
+  assert.equal(store.getState().recentTrades[0]?.native?.trade.price, repeatedLow);
+  assert.equal(store.getState().recentTrades[0]?.timestamp, Number(BigInt(frontier) / 1_000_000n));
+  store.getState().setTickSize(0.1); bridge.configure();
+  assert.deepEqual(store.getState().currentCandle?.sortedPrices, [100.1]);
+  assert.equal(store.getState().currentCandle?.levels.get(100.1)?.totalVolume, 8);
+  store.getState().setTickSize(0.05); bridge.configure();
+  assert.deepEqual(store.getState().currentCandle?.sortedPrices, [100.05, 100.1]);
+  assert.equal(store.getState().currentCandle?.levels.get(100.05)?.zScore, 1.5);
+  assert.equal(store.getState().currentCandle?.levels.get(100.1)?.zScore, -0.5);
+  assert.equal(store.getState().currentCandle?.close, Number(repeatedLow));
+  assert.equal(store.getState().session?.trades, 7);
 });
 
 test('explicit source mode changes fence cached display studies even with a reused generation', () => {

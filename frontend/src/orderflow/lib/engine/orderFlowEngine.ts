@@ -66,6 +66,32 @@ export function roundToTick(price: number, tickSize: number): number {
   return Number((index * tickSize).toFixed(decimals + 2));
 }
 
+/** Bounded numeric reuse owned by one study replay, never by native trade rows. */
+export function createTickRounder(): typeof roundToTick {
+  const prices = new Map<number, number>();
+  let cachedTickSize = 0;
+  let digits = 0;
+  return (price, tickSize) => {
+    if (!Number.isFinite(price) || !Number.isFinite(tickSize) || tickSize <= 0) {
+      return roundToTick(price, tickSize);
+    }
+    if (tickSize !== cachedTickSize) {
+      prices.clear();
+      cachedTickSize = tickSize;
+      digits = getTickDecimals(tickSize) + 2;
+    }
+    const index = Math.round(price / tickSize);
+    const cached = prices.get(index);
+    if (cached !== undefined) return cached;
+    // toFixed also normalizes either zero index to +0; nonzero negative
+    // indices can still round to -0, which must be retained in the value.
+    const rounded = Number((index * tickSize).toFixed(digits));
+    if (prices.size >= 2048) prices.clear();
+    prices.set(index, rounded);
+    return rounded;
+  };
+}
+
 /** Returns a human-friendly 1/2/5 × 10ⁿ tick for the instrument price. */
 export function getAutoTickSize(price: number): number {
   if (!Number.isFinite(price) || price <= 0) return 1;
@@ -132,9 +158,10 @@ export function applyTradeToCandle(
   trade: NormalizedTrade,
   tickSize: number,
   imbalanceThreshold: number,
-  pendingPrices?: Set<number>
+  pendingPrices?: Set<number>,
+  roundPrice: typeof roundToTick = roundToTick
 ): FootprintCandle {
-  const roundedPrice = roundToTick(trade.price, tickSize);
+  const roundedPrice = roundPrice(trade.price, tickSize);
 
   // Update OHLC
   if (candle.open === 0) candle.open = trade.price;

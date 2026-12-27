@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Instrument } from './api.ts';
-import { buildUniverse, searchUniverse } from './market-universe.ts';
+import { buildUniverse, searchUniverse, type UniverseRow } from './market-universe.ts';
+import { selectableInstrument } from './instrument-metadata.ts';
+import { compareDecimal } from './quote-model.ts';
 
 function instrument(id: string, patch: Partial<Instrument> = {}): Instrument {
   return {
@@ -18,6 +20,65 @@ const filters = {
   members: null, blocked: new Set<string>(),
 };
 const sort = { field: 'market', descending: false, values: new Map<string, string>() };
+
+// Deliberately declarative: recompute relevance from the matching rows rather
+// than sharing the production matcher, rank bookkeeping or sorting fast paths.
+function referenceSearch(
+  rows: readonly UniverseRow[], query: string,
+  selected: Parameters<typeof searchUniverse>[2], order: Parameters<typeof searchUniverse>[3],
+): UniverseRow[] {
+  const exact = query.trim();
+  const compact = exact.toLowerCase().replace(/[\s/_:.-]+/g, '');
+  const terms = exact.toLowerCase().split(/[\s/_:.-]+/).filter(Boolean);
+  const market = !order.field || order.field === 'market';
+  if (!compact && !selected.venue && !selected.quote && !selected.market && !selected.settlement &&
+    !selected.availability && selected.members === null && market && !order.descending) return rows.slice();
+
+  const matches = rows.filter(row => {
+    const item = row.item;
+    return (!selected.venue || selected.venue === item.venue) &&
+      (!selected.quote || selected.quote === item.quote.asset_id) &&
+      (!selected.market || selected.market === item.market_type) &&
+      (!selected.settlement || selected.settlement === item.settlement?.asset_id) &&
+      (selected.members === null || selected.members.has(row.id)) &&
+      (!selected.availability || (selectableInstrument(item) && !selected.blocked.has(item.venue)) ===
+        (selected.availability === 'available'));
+  }).map(row => ({
+    row,
+    rank: !compact ? 0 : [
+      row.id === exact,
+      row.symbolFields.includes(compact),
+      row.fragmentFields.some(field => field.startsWith(compact)),
+      row.fragmentFields.some(field => field.includes(compact)) || row.searchFields.includes(compact) ||
+        terms.every(term => row.fragmentFields.some(field => field.includes(term)) || row.searchFields.includes(term)),
+    ].findIndex(Boolean),
+  })).filter(match => match.rank >= 0);
+  const direction = order.descending ? -1 : 1;
+  const text = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  return matches.slice().sort((a, b) => {
+    if (a.row.group !== b.row.group) {
+      const left = Math.min(...matches.filter(match => match.row.group === a.row.group).map(match => match.rank));
+      const right = Math.min(...matches.filter(match => match.row.group === b.row.group).map(match => match.rank));
+      return left - right || text(a.row.group, b.row.group) * (market ? direction : 1);
+    }
+    if (a.row.cohort !== b.row.cohort) {
+      const left = Math.min(...matches.filter(match => match.row.groupCohort === a.row.groupCohort).map(match => match.rank));
+      const right = Math.min(...matches.filter(match => match.row.groupCohort === b.row.groupCohort).map(match => match.rank));
+      return left - right || text(a.row.cohort, b.row.cohort) * (market ? direction : 1);
+    }
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    if (!market) {
+      const left = order.values.get(a.row.id), right = order.values.get(b.row.id);
+      if (left === undefined || right === undefined) {
+        if (left !== right) return left === undefined ? 1 : -1;
+      } else {
+        const measured = compareDecimal(left, right);
+        if (measured) return measured * direction;
+      }
+    }
+    return text(a.row.id, b.row.id) * (market ? direction : 1);
+  }).map(match => match.row);
+}
 
 test('exact native identity wins without replacing, case-folding or mutating its item', () => {
   const exact = Object.freeze(instrument('hyperliquid:spot:spot:@107', {
@@ -223,6 +284,115 @@ test('frozen measured sorting is exact, directional, cohort-local and missing-la
   assert.deepEqual(searchUniverse(rows, '', filters, { field: 'mid', descending: true, values: new Map() }).map(row => row.id), ['a', 'b', 'c', 'd', 'e']);
   assert.deepEqual([...values], snapshot);
   assert.deepEqual(rows.map(row => row.id), ['a', 'b', 'c', 'd', 'e']);
+});
+
+test('group and cohort relevance stay contiguous even when the best match arrives last', () => {
+  const rows = Object.freeze(buildUniverse([
+    instrument('z-exact', { native_symbol: 'needle', base: { asset_id: 'shared', ticker: 'Z', native_token_id: null } }),
+    instrument('z-substring', { native_symbol: 'xxneedlexx', base: { asset_id: 'shared', ticker: 'Z', native_token_id: null } }),
+    instrument('z-prefix-other', { native_symbol: 'needleother', base: { asset_id: 'another', ticker: 'Z', native_token_id: null } }),
+    instrument('a-prefix', { native_symbol: 'needleother', base: { asset_id: 'another', ticker: 'A', native_token_id: null } }),
+    instrument('a-substring', { native_symbol: 'xxneedlexx', base: { asset_id: 'another', ticker: 'A', native_token_id: null } }),
+    instrument('b-substring', { native_symbol: 'xxneedlexx', base: { asset_id: 'shared', ticker: 'B', native_token_id: null } }),
+  ]).reverse());
+  const expected = ['z-exact', 'z-substring', 'z-prefix-other', 'a-prefix', 'a-substring', 'b-substring'];
+  const values = new Map(rows.map((row, index) => [row.id, `${index}.000000000000000001`]));
+  for (const descending of [false, true]) for (const field of ['market', 'mid']) {
+    assert.deepEqual(searchUniverse(rows, 'needle', filters, { field, descending, values }).map(row => row.id), expected);
+  }
+  assert.deepEqual(searchUniverse(rows, 'needle', {
+    ...filters, members: new Set(rows.filter(row => row.id !== 'z-exact').map(row => row.id)),
+  }, sort).map(row => row.id), ['a-prefix', 'a-substring', 'z-prefix-other', 'z-substring', 'b-substring']);
+  assert.deepEqual(searchUniverse(rows, 'needle kraken', filters, sort).map(row => row.id),
+    ['a-prefix', 'a-substring', 'b-substring', 'z-prefix-other', 'z-exact', 'z-substring']);
+});
+
+test('uniform ranks sort arbitrary readonly inputs and preserve blank-query input order', () => {
+  const items = [
+    instrument('c', { base: { asset_id: 'shared', ticker: 'a', native_token_id: null } }),
+    instrument('b', { base: { asset_id: 'shared', ticker: 'Z', native_token_id: null } }),
+    instrument('d', { base: { asset_id: 'shared', ticker: 'A/B', native_token_id: null } }),
+    instrument('e', { base: { asset_id: 'shared', ticker: 'A-B', native_token_id: null } }),
+    instrument('a', { base: { asset_id: 'shared', ticker: 'Z', native_token_id: null } }),
+  ];
+  const built = buildUniverse(Object.freeze(items));
+  assert.deepEqual(built.map(row => row.id), ['e', 'd', 'a', 'b', 'c']);
+  const rows = Object.freeze([built[4]!, built[1]!, built[3]!, built[0]!, built[2]!]);
+  for (const query of ['', ' - / ', '___']) {
+    const found = searchUniverse(rows, query, { ...filters, blocked: new Set(['kraken']) }, sort);
+    assert.deepEqual(found, rows);
+    assert.notEqual(found, rows);
+  }
+  for (const query of ['USD', 'usd-', 'sD', 'kraken', 'spot usd', 'usd spot']) {
+    assert.deepEqual(searchUniverse(rows, query, filters, sort).map(row => row.id), ['e', 'd', 'a', 'b', 'c']);
+    assert.deepEqual(searchUniverse(rows, query, filters, { ...sort, descending: true }).map(row => row.id), ['c', 'b', 'a', 'd', 'e']);
+  }
+  assert.deepEqual(searchUniverse(rows, '', { ...filters, venue: 'kraken' }, sort).map(row => row.id), ['e', 'd', 'a', 'b', 'c']);
+  assert.deepEqual(rows.map(row => row.id), ['c', 'd', 'b', 'e', 'a']);
+});
+
+test('search agrees with a reference across permutations, compound terms, filters and exact measured sorts', () => {
+  const venues = ['kraken', 'hyperliquid', 'binance-global'];
+  const tickers = ['BTC', 'BTCDOM', 'ABTC', 'HYPE', 'A/B', 'A-B'];
+  const natives = ['BTC/USD', 'xxBTCxx', 'BTCDOM/USD', '@107', 'needle-spot', 'HYPE/USDC', 'BTC'];
+  const quotes = ['fiat:USD', 'token:USD', 'circle:USDC'];
+  const items = Array.from({ length: 30 }, (_, index) => {
+    const quote = { asset_id: quotes[index % quotes.length]!, ticker: index % 3 === 2 ? 'USDC' : 'USD', native_token_id: null };
+    return Object.freeze(instrument(index === 0 ? 'BTC' : `${venues[index % venues.length]}:listing:${index}`, {
+      venue: venues[index % venues.length]!, api_family: index % 2 ? 'spot-v2' : 'perp',
+      native_symbol: natives[index % natives.length]!,
+      base: { asset_id: ['shared:asset', 'asset:"quoted"', 'asset:/split'][Math.floor(index / 2) % 3]!,
+        ticker: tickers[index % tickers.length]!, native_token_id: null },
+      quote, settlement: index % 4 === 0 ? quote : null,
+      market_type: index % 2 ? 'spot' : 'perpetual', inverse: index % 5 === 0,
+      status: index % 7 === 0 ? 'suspended' : 'active',
+      data_access: index % 5 === 0 ? 'unsupported' : 'available',
+    }));
+  });
+  const built = buildUniverse(Object.freeze(items)).map(row => Object.freeze({
+    ...row, symbolFields: Object.freeze(row.symbolFields), fragmentFields: Object.freeze(row.fragmentFields),
+    searchFields: Object.freeze(row.searchFields),
+  }));
+  const decimalValues = [
+    '9007199254740993.000000000000000002', '9007199254740993.000000000000000001',
+    '-9007199254740993.000000000000000001', '-0.000000000000000001', '0', '-0', '1.00', '1',
+  ];
+  const values = new Map(items.filter((_, index) => index % 5 !== 0)
+    .map((item, index) => [item.instrument_id, decimalValues[index % decimalValues.length]!]));
+  const orders = [
+    sort, { ...sort, field: '' }, { ...sort, descending: true },
+    { field: 'mid', descending: false, values }, { field: 'mid', descending: true, values },
+  ];
+  const selections: Parameters<typeof searchUniverse>[2][] = [
+    filters, { ...filters, blocked: new Set(venues) },
+    { ...filters, venue: 'kraken' }, { ...filters, quote: 'token:USD', market: 'spot' },
+    { ...filters, settlement: 'fiat:USD' },
+    { ...filters, availability: 'available', blocked: new Set(['hyperliquid']) },
+    { ...filters, availability: 'unavailable', blocked: new Set(['kraken']) },
+    { ...filters, members: new Set(items.filter((_, index) => index % 3).map(item => item.instrument_id)) },
+    { ...filters, members: new Set() },
+  ];
+  const queries = ['', ' - / ', 'BTC', ' BtC- ', 'btc usd', 'usd btc', 'kraken btc spot',
+    'hyperliquid HYPE', '@107', 'needle-spot', 'spot needle', 'global', 'binance global',
+    'missing-symbol', items[7]!.instrument_id, items[8]!.base.asset_id];
+  let seed = 0x51a7;
+  for (let permutation = 0; permutation < 4; permutation++) {
+    const shuffled = built.slice();
+    for (let index = shuffled.length - 1; index > 0; index--) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const other = seed % (index + 1);
+      [shuffled[index], shuffled[other]] = [shuffled[other]!, shuffled[index]!];
+    }
+    const rows = Object.freeze(shuffled);
+    for (const query of queries) for (const selected of selections) for (const order of orders) {
+      const expected = referenceSearch(rows, query, selected, order);
+      const actual = searchUniverse(rows, query, selected, order);
+      assert.deepEqual(actual, expected, `permutation=${permutation}, query=${query}, field=${order.field}, descending=${order.descending}`);
+      for (let offset = 0; offset < expected.length; offset += 7) {
+        assert.deepEqual(actual.slice(offset, offset + 7), expected.slice(offset, offset + 7));
+      }
+    }
+  }
 });
 
 test('a ten-thousand-listing catalog remains fully discoverable and pageable by native identity', () => {
