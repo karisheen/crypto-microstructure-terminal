@@ -1,7 +1,6 @@
 import type { Instrument } from './api';
 import { venueLabel } from './format';
 import { selectableInstrument } from './instrument-metadata';
-import { searchPickerGroups } from './picker-search';
 import { compareDecimal } from './quote-model';
 
 export interface UniverseRow {
@@ -21,33 +20,85 @@ export interface UniverseRow {
 const normalize = (value: string) => value.toLowerCase().replace(/[\s/_:.-]+/g, '');
 const textOrder = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 
+function marketOrder(a: UniverseRow, b: UniverseRow): number {
+  return textOrder(a.group, b.group) || textOrder(a.cohort, b.cohort) || textOrder(a.id, b.id);
+}
+
+function reverseMarketOrder(a: UniverseRow, b: UniverseRow): number {
+  return marketOrder(b, a);
+}
+
+function addSymbol(fields: string[], value: string): void {
+  if (!value) return;
+  const field = normalize(value);
+  if (!fields.includes(field)) fields.push(field);
+}
+
+function addSearchField(fields: string[], value: string): void {
+  const lower = value.toLowerCase();
+  const compact = lower.replace(/[\s/_:.-]+/g, '');
+  if (!fields.includes(compact)) fields.push(compact);
+  if (lower === compact) return;
+  for (const word of lower.split(/[\s/_:.-]+/)) {
+    if (word && !fields.includes(word)) fields.push(word);
+  }
+}
+
+function searchRank(row: UniverseRow, exact: string, compact: string, terms: readonly string[]): number {
+  if (row.id === exact) return 0;
+  if (row.symbolFields.includes(compact)) return 1;
+  let substring = false;
+  for (const field of row.fragmentFields) {
+    const position = field.indexOf(compact);
+    if (position === 0) return 2;
+    if (position > 0) substring = true;
+  }
+  if (substring || row.searchFields.includes(compact)) return 3;
+  // A single normalized term has already exhausted both kinds of fields.
+  if (terms.length < 2) return -1;
+  for (const term of terms) {
+    if (row.searchFields.includes(term)) continue;
+    let matched = false;
+    for (const field of row.fragmentFields) {
+      if (field.includes(term)) {
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) return -1;
+  }
+  return 3;
+}
+
 /** Build on catalog changes, not quote frames or age ticks. Keeps native objects intact. */
 export function buildUniverse(instruments: readonly Instrument[]): UniverseRow[] {
   const rows = instruments.map((item): UniverseRow => {
     const cohort = JSON.stringify([item.base.asset_id, item.quote.asset_id, item.market_type, item.settlement?.asset_id ?? '',
       item.inverse ?? false, item.contract_multiplier ?? '', item.contract_value_currency ?? '', item.quantity_unit]);
-    const fragments = [item.native_symbol, item.base.ticker, item.quote.ticker, item.settlement?.ticker ?? ''];
-    const symbols = [...fragments, item.base.asset_id, item.quote.asset_id, item.settlement?.asset_id ?? ''];
+    const fragmentFields: string[] = [];
+    addSymbol(fragmentFields, item.native_symbol);
+    addSymbol(fragmentFields, item.base.ticker);
+    addSymbol(fragmentFields, item.quote.ticker);
+    addSymbol(fragmentFields, item.settlement?.ticker ?? '');
+    const symbolFields = fragmentFields.slice();
+    addSymbol(symbolFields, item.base.asset_id);
+    addSymbol(symbolFields, item.quote.asset_id);
+    addSymbol(symbolFields, item.settlement?.asset_id ?? '');
     // IDs match as a whole; venue and product words match as words, never as
     // ticker prefixes (e.g. HYPE must not match Hyperliquid).
-    const searchFields = new Set([normalize(item.instrument_id)]);
-    for (const field of [item.venue, venueLabel(item.venue), item.api_family, item.market_type]) {
-      searchFields.add(normalize(field));
-      for (const word of field.toLowerCase().split(/[\s/_:.-]+/)) if (word) searchFields.add(word);
-    }
+    const searchFields = [normalize(item.instrument_id)];
+    addSearchField(searchFields, item.venue);
+    addSearchField(searchFields, venueLabel(item.venue));
+    addSearchField(searchFields, item.api_family);
+    addSearchField(searchFields, item.market_type);
     return {
       id: item.instrument_id, item, cohort, group: item.base.ticker, label: item.native_symbol,
-      symbolFields: [...new Set(symbols.filter(Boolean).map(normalize))],
-      fragmentFields: [...new Set(fragments.filter(Boolean).map(normalize))],
-      searchFields: [...searchFields],
+      symbolFields, fragmentFields, searchFields,
       groupCohort: JSON.stringify([item.base.ticker, cohort]),
     };
   });
-  // Reuse the picker grouping convention, without its per-query normalization.
-  const groups = searchPickerGroups(rows, '');
-  groups.sort((a, b) => textOrder(a.label, b.label));
-  for (const group of groups) group.options.sort((a, b) => textOrder(a.cohort, b.cohort) || textOrder(a.id, b.id));
-  return groups.flatMap(group => group.options);
+  // The same browse-group/cohort order needs no intermediate picker groups.
+  return rows.sort(marketOrder);
 }
 
 type UniverseFilters = {
@@ -64,16 +115,16 @@ type UniverseSort = { field: string; descending: boolean; values: ReadonlyMap<st
 /** Search metadata only. Values are the caller's explicit measured-sort snapshot. */
 export function searchUniverse(rows: readonly UniverseRow[], query: string, filters: UniverseFilters, sort: UniverseSort): UniverseRow[] {
   const exact = query.trim();
-  const compact = normalize(exact);
-  const terms = exact.toLowerCase().split(/[\s/_:.-]+/).filter(Boolean);
+  const lower = exact.toLowerCase();
+  const compact = lower.replace(/[\s/_:.-]+/g, '');
+  const terms = compact !== lower ? lower.split(/[\s/_:.-]+/).filter(Boolean) : [];
   const marketSort = !sort.field || sort.field === 'market';
   if (!compact && !filters.venue && !filters.quote && !filters.market && !filters.settlement &&
     !filters.availability && filters.members === null && marketSort && !sort.descending) return rows.slice();
 
   const results: UniverseRow[] = [];
-  const ranks = new Map<UniverseRow, number>();
-  const groups = new Map<string, number>();
-  const cohorts = new Map<string, number>();
+  let uniformRank = -1;
+  let ranks: Map<UniverseRow, number> | null = null;
   for (const row of rows) {
     const item = row.item;
     if (filters.venue && item.venue !== filters.venue || filters.quote && item.quote.asset_id !== filters.quote ||
@@ -83,28 +134,41 @@ export function searchUniverse(rows: readonly UniverseRow[], query: string, filt
       const available = selectableInstrument(item) && !filters.blocked.has(item.venue);
       if (available !== (filters.availability === 'available')) continue;
     }
-    let rank = 0;
-    if (compact) {
-      if (row.id === exact) rank = 0;
-      else if (row.symbolFields.includes(compact)) rank = 1;
-      else if (row.fragmentFields.some(field => field.startsWith(compact))) rank = 2;
-      else if (row.fragmentFields.some(field => field.includes(compact)) || row.searchFields.includes(compact) ||
-        terms.every(term => row.fragmentFields.some(field => field.includes(term)) || row.searchFields.includes(term))) rank = 3;
-      else continue;
+    const rank = compact ? searchRank(row, exact, compact, terms) : 0;
+    if (rank < 0) continue;
+    if (ranks) ranks.set(row, rank);
+    else if (uniformRank < 0) uniformRank = rank;
+    else if (rank !== uniformRank) {
+      ranks = new Map();
+      for (const previous of results) ranks.set(previous, uniformRank);
+      ranks.set(row, rank);
     }
     results.push(row);
-    ranks.set(row, rank);
-    groups.set(row.group, Math.min(groups.get(row.group) ?? rank, rank));
-    cohorts.set(row.groupCohort, Math.min(cohorts.get(row.groupCohort) ?? rank, rank));
+  }
+  if (results.length < 2) return results;
+  if (!ranks && marketSort) {
+    return results.sort(sort.descending ? reverseMarketOrder : marketOrder);
+  }
+  // Uniform relevance needs neither per-row ranks nor group/cohort minima.
+  const groups = ranks ? new Map<string, number>() : null;
+  const cohorts = ranks ? new Map<string, number>() : null;
+  if (ranks && groups && cohorts) {
+    for (const row of results) {
+      const rank = ranks.get(row)!;
+      const groupRank = groups.get(row.group);
+      if (groupRank === undefined || rank < groupRank) groups.set(row.group, rank);
+      const cohortRank = cohorts.get(row.groupCohort);
+      if (cohortRank === undefined || rank < cohortRank) cohorts.set(row.groupCohort, rank);
+    }
   }
   const direction = sort.descending ? -1 : 1;
   results.sort((a, b) => {
     // Relevance chooses the first browse group and cohort; neither is split apart.
-    if (a.group !== b.group) return groups.get(a.group)! - groups.get(b.group)! ||
+    if (a.group !== b.group) return (groups ? groups.get(a.group)! - groups.get(b.group)! : 0) ||
       textOrder(a.group, b.group) * (marketSort ? direction : 1);
-    if (a.cohort !== b.cohort) return cohorts.get(a.groupCohort)! - cohorts.get(b.groupCohort)! ||
+    if (a.cohort !== b.cohort) return (cohorts ? cohorts.get(a.groupCohort)! - cohorts.get(b.groupCohort)! : 0) ||
       textOrder(a.cohort, b.cohort) * (marketSort ? direction : 1);
-    const relevance = ranks.get(a)! - ranks.get(b)!;
+    const relevance = ranks ? ranks.get(a)! - ranks.get(b)! : 0;
     if (relevance) return relevance;
     if (!marketSort) {
       const left = sort.values.get(a.id), right = sort.values.get(b.id);
