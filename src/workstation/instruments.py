@@ -7,11 +7,11 @@ from typing import ClassVar
 
 from .precision import (
     DECIMAL_CONTEXT,
+    _validate_bounded_increment,
     choice,
     decimal,
     nonnegative_int,
     text,
-    validate_increment,
 )
 
 
@@ -286,18 +286,18 @@ class Instrument:
         )
 
     def validate_price(self, price: Decimal) -> None:
-        decimal(price, positive=True)
+        price = decimal(price, positive=True)
         if self.tick_size is not None:
-            validate_increment(price, self.tick_size, name="price")
+            _validate_bounded_increment(price, self.tick_size, name="price")
         elif self.constraints.price_rule != "unconstrained":
             raise ValueError("variable price rule requires protocol price validator")
 
     def validate_quantity(
         self, quantity: Decimal, *, incremental: bool = False
     ) -> None:
-        decimal(quantity, nonnegative=not incremental)
+        quantity = decimal(quantity, nonnegative=not incremental)
         if self.lot_size is not None:
-            validate_increment(quantity, self.lot_size, name="quantity")
+            _validate_bounded_increment(quantity, self.lot_size, name="quantity")
 
     def validate_order(
         self, price: Decimal, quantity: Decimal, *, order_type: str

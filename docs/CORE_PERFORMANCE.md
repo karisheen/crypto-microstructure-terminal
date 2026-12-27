@@ -13,31 +13,66 @@ compare `b8106040` with the final qualified application, including real browser
 replay returns, renderer traces, task latency and advancing controls. The
 component comparisons below deliberately have different bases and populations.
 
-+## Authored quote context
-+
-+With the locked Python environment, frontend packages, Node 22.22 and the
-+matching Playwright Chromium installed, run from the repository root:
-+
-+```sh
-+npm --prefix frontend run build
-+node --test tools/measure_display.test.mjs
-+out="$(mktemp -d)/observation"
-+UV_PROJECT_ENVIRONMENT="$PWD/.venv" node tools/measure_display.mjs --output "$out"
-+```
-+
-+The measurement starts its own authored loopback backend and writes
-+`summary.json` outside the checkout. A current touch does not prove fresh
-+derivative context. The rendered value must match an independently observed
-+fresh context with the same receipt, generation and epoch. The base-unit
-+note is not part of the number, and a change in decimal spelling is not a
-+change in open interest. The same nonnegative, strictly below-cutoff age
-+rule applies during the 48-instrument watch.
-+
-+In one Intel Mac Chromium run, the first qualifying rendered context took
-+652 ms from monitoring and a subsequent same-epoch change took 906 ms from
-+that same start. There were no browser errors or remaining owners. This
-+checks the observer, not an application speedup or exchange-to-paint delay.
-+
+## Fixed tick and lot validation
+
+Fixed increments are checked once when an instrument is constructed and
+reused by the reducer. A delta touching one distinct price updates the
+immutable side tuple directly. Every incoming price and amount still undergoes
+validation, with an isolated Decimal context for the exact remainder.
+Retained-depth truncation checks remain in place; venue-specific price rules
+remain separate.
+
+Reproduce from a locked Python 3.13 environment in each checkout, with a new
+output file per process:
+
+```sh
+python -m tools.benchmark_core --depth 16000 --events 256 --normal-rate 250 \
+  --output "$(mktemp -d)/core.json"
+```
+
+Intel i5-7360U, two ABBA blocks, base `d0e9417` vs fixed-increment reuse plus
+one-distinct-price tuple updates. Medians of four per-process summaries per
+arm, milliseconds, with 16,000 levels per side and 256 events:
+
+| Reducer only | Base | Combined changes |
+| --- | ---: | ---: |
+| Normal snapshot, 250 events/s | 496.77 | 300.16 |
+| Normal delta p95 / p99, 250 events/s | 2.88 / 3.46 | 2.95 / 3.50 |
+| Burst delta p95 / p99 | 2.13 / 2.75 | 1.85 / 2.49 |
+| Normal delta p95 / p99, `--normal-rate 100` | 3.24 / 4.31 | 3.01 / 3.36 |
+
+The 100 events/s comparison changes only `--normal-rate` in the command.
+One separate unpaced diagnostic worsened. The snapshot improvement does not
+guarantee better delta tails: the normal 250 events/s tails also worsened
+slightly. These fixed-grid fixtures are not Hyperliquid's variable price rule,
+nor do they measure decoding, replay, queuing or rendering. No UI performance
+claim follows.
+
+## Authored quote context
+
+With the locked Python environment, frontend packages, Node 22.22 and the
+matching Playwright Chromium installed, run from the repository root:
+
+```sh
+npm --prefix frontend run build
+node --test tools/measure_display.test.mjs
+out="$(mktemp -d)/observation"
+UV_PROJECT_ENVIRONMENT="$PWD/.venv" node tools/measure_display.mjs --output "$out"
+```
+
+The measurement starts its own authored loopback backend and writes
+`summary.json` outside the checkout. A current touch does not prove fresh
+derivative context. The rendered value must match an independently observed
+fresh context with the same receipt, generation and epoch. The base-unit
+note is not part of the number, and a change in decimal spelling is not a
+change in open interest. The same nonnegative, strictly below-cutoff age
+rule applies during the 48-instrument watch.
+
+In one Intel Mac Chromium run, the first qualifying rendered context took
+652 ms from monitoring and a subsequent same-epoch change took 906 ms from
+that same start. There were no browser errors or remaining owners. This
+checks the observer, not an application speedup or exchange-to-paint delay.
+
 ## Phase IV.7 — Synthetic stabilization boundaries
 
 Prior source: main `37219e4ed58841e719e39764adc67856e3fb34fe` **plus local
