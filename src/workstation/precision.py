@@ -89,6 +89,12 @@ def validate_increment(
     value: Decimal, increment: Decimal, *, name: str = "value"
 ) -> None:
     value, increment = decimal(value), decimal(increment, positive=True)
+    _validate_bounded_increment(value, increment, name=name)
+
+
+def _validate_bounded_increment(
+    value: Decimal, increment: Decimal, *, name: str
+) -> None:
     with localcontext(DECIMAL_CONTEXT):
         if value % increment:
             raise ValueError(f"{name} is off increment")

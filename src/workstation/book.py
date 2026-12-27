@@ -442,9 +442,10 @@ class BookReducer:
         # Search only touched prices; copy unchanged runs in C rather than visiting
         # every level in Python. Always take replacements from the candidate map:
         # an equal Decimal in the touched set can have an older lexical spelling.
-        levels: list[Level] = []
+        single_price = len(touched) == 1
+        levels: list[Level] = list(committed) if single_price else []
         start = 0
-        for price in sorted(touched, reverse=reverse):
+        for price in touched if single_price else sorted(touched, reverse=reverse):
             low, high = start, len(committed)
             while low < high:
                 middle = (low + high) // 2
@@ -457,8 +458,18 @@ class BookReducer:
                     low = middle + 1
                 else:
                     high = middle
-            levels.extend(committed[start:low])
             replacement = side.get(price)
+            if single_price:
+                # One edit needs only one list copy, not copies of both tuple runs.
+                if low < len(committed) and committed[low].price == price:
+                    if replacement is None:
+                        del levels[low]
+                    else:
+                        levels[low] = replacement
+                elif replacement is not None:
+                    levels.insert(low, replacement)
+                return tuple(levels)
+            levels.extend(committed[start:low])
             if replacement is not None:
                 levels.append(replacement)
             start = low

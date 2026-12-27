@@ -1,7 +1,7 @@
 """Offline consumer contracts; synthetic fixtures do not claim live venue validation."""
 
 from dataclasses import FrozenInstanceError, replace
-from decimal import Decimal, localcontext
+from decimal import Decimal, Rounded, localcontext
 from hashlib import sha256
 import json
 
@@ -303,6 +303,131 @@ def test_identifier_preserves_non_control_unicode_and_length_boundary(value):
 def test_identifier_rejects_invalid_type_empty_and_oversize(value):
     with pytest.raises(ValueError, match="invalid identifier"):
         text(value)
+
+
+@pytest.mark.parametrize("convert", [str, int, D])
+def test_fixed_increments_normalize_inputs_and_preserve_signed_quantity_rules(convert):
+    instrument = synthetic_instrument(tick_size=convert(3), lot_size=convert(3))
+    assert type(instrument.tick_size) is type(instrument.lot_size) is D
+    assert instrument.tick_size == instrument.lot_size == D("3")
+    instrument.validate_price(convert(6))
+    instrument.validate_quantity(convert(6))
+    instrument.validate_quantity(convert(-6), incremental=True)
+    instrument.validate_quantity(convert(0))
+    validate_increment(convert(-6), convert(3))
+    with pytest.raises(ValueError, match="^price is off increment$"):
+        instrument.validate_price(convert(7))
+    with pytest.raises(ValueError, match="^quantity is off increment$"):
+        instrument.validate_quantity(convert(7))
+    with pytest.raises(ValueError, match="^quantity is off increment$"):
+        instrument.validate_quantity(convert(-7), incremental=True)
+    with pytest.raises(ValueError, match="^invalid decimal sign$"):
+        instrument.validate_quantity(convert(-7))
+    with pytest.raises(ValueError, match="^invalid decimal sign$"):
+        instrument.validate_price(convert(-7))
+    with pytest.raises(ValueError, match="^value is off increment$"):
+        validate_increment(convert(7), convert(3))
+
+
+@pytest.mark.parametrize("increment", ["0", "-0.000", "-0.03", 0, -3, D("0"), D("-3")])
+def test_public_and_metadata_increments_reject_nonpositive_values(increment):
+    with pytest.raises(ValueError, match="^invalid decimal sign$"):
+        validate_increment("0", increment)
+    for field in ("tick_size", "lot_size"):
+        with pytest.raises(ValueError, match="^invalid decimal sign$"):
+            synthetic_instrument(**{field: increment})
+
+
+@pytest.mark.parametrize(
+    "value,reason",
+    [
+        (" 3", "invalid decimal text"),
+        ("3_000", "invalid decimal text"),
+        ("NaN", "invalid decimal text"),
+        (D("NaN"), "nonfinite decimal"),
+        (D("sNaN"), "nonfinite decimal"),
+        ("1e-39", "decimal precision/exponent exceeded"),
+        ("3." + "0" * 38, "decimal precision/exponent exceeded"),
+        ("1e31", "decimal magnitude exceeded"),
+        (True, "decimal requires original text, integer, or Decimal; floats forbidden"),
+        (3.0, "decimal requires original text, integer, or Decimal; floats forbidden"),
+    ],
+)
+def test_fixed_increments_validate_amount_and_public_step_before_remainder(
+    value, reason
+):
+    instrument = synthetic_instrument(tick_size="0.03", lot_size="0.003")
+    for validate in (
+        instrument.validate_price,
+        instrument.validate_quantity,
+        streaming_instrument().validate_quantity,
+    ):
+        with pytest.raises(ValueError, match=f"^{reason}$"):
+            validate(value)
+    with pytest.raises(ValueError, match=f"^{reason}$"):
+        instrument.validate_quantity(value, incremental=True)
+    with pytest.raises(ValueError, match=f"^{reason}$"):
+        validate_increment(value, D("0"))
+    with pytest.raises(ValueError, match=f"^{reason}$"):
+        validate_increment(D("3"), value)
+
+
+def test_unknown_precision_keeps_validation_and_protocol_error_order():
+    streaming = streaming_instrument()
+    streaming.validate_quantity("-0.003", incremental=True)
+    with pytest.raises(ValueError, match="^invalid decimal sign$"):
+        streaming.validate_quantity("-0.003")
+    variable = synthetic_instrument(
+        constraints=OrderConstraints(price_rule="significant_figures")
+    )
+    variable = replace(variable, tick_size=None)
+    with pytest.raises(ValueError, match="^invalid decimal text$"):
+        variable.validate_price(" 3")
+    with pytest.raises(ValueError, match="^invalid decimal sign$"):
+        variable.validate_price("-3")
+    with pytest.raises(
+        ValueError, match="^variable price rule requires protocol price validator$"
+    ):
+        variable.validate_price("3")
+
+
+def test_fixed_remainders_ignore_hostile_context_without_changing_flags_or_scale():
+    instrument = synthetic_instrument(tick_size="0.03", lot_size="0.003")
+    tiny = synthetic_instrument(tick_size="1e-38", lot_size="1e-38")
+    price, quantity = D("99.00000"), D("-0.00600")
+    original = price.as_tuple(), quantity.as_tuple()
+    with localcontext() as context:
+        context.prec = 2
+        context.Emin = -2
+        context.Emax = 2
+        context.clamp = 1
+        for signal in context.traps:
+            context.traps[signal] = True
+        context.clear_flags()
+        context.flags[Rounded] = True
+        flags, traps = dict(context.flags), dict(context.traps)
+        instrument.validate_price(price)
+        instrument.validate_quantity(quantity, incremental=True)
+        validate_increment(quantity, D("0.003"))
+        for value in ("1e30", "1e-38"):
+            tiny.validate_price(value)
+            tiny.validate_quantity(value)
+            validate_increment(value, "1e-38")
+        with pytest.raises(ValueError, match="^price is off increment$"):
+            instrument.validate_price("98")
+        with pytest.raises(ValueError, match="^quantity is off increment$"):
+            instrument.validate_quantity("-0.004", incremental=True)
+        with pytest.raises(ValueError, match="^native size is off increment$"):
+            validate_increment("0.004", "0.003", name="native size")
+        assert context.flags == flags
+        assert context.traps == traps
+        assert (context.prec, context.Emin, context.Emax, context.clamp) == (
+            2,
+            -2,
+            2,
+            1,
+        )
+    assert (price.as_tuple(), quantity.as_tuple()) == original
 
 
 def test_exact_precision_is_independent_of_ambient_decimal_context():
@@ -747,6 +872,63 @@ def test_copied_candidate_rolls_back_both_sides_on_corruption(bad_change, reason
     assert restored.checkpoint() == reducer.checkpoint()
 
 
+@pytest.mark.parametrize(
+    "bad_change,reason",
+    [
+        (LevelChange("bid", D("98.00"), D("0")), "price is off increment"),
+        (LevelChange("ask", D("101.01"), D("0.004")), "quantity is off increment"),
+        (
+            LevelChange("ask", D("101.01"), D("-0.004"), "incremental"),
+            "quantity is off increment",
+        ),
+    ],
+)
+def test_non_power_steps_reject_late_rows_without_committing_earlier_edits(
+    bad_change, reason
+):
+    instrument = synthetic_instrument(tick_size="0.03", lot_size="0.003")
+    key = SubscriptionKey.for_instrument(instrument)
+    reducer = BookReducer(instrument, key, segment_id="synthetic-segment")
+    old = reducer.apply(
+        (
+            envelope(
+                instrument,
+                key,
+                changes=(
+                    LevelChange("bid", D("99.000"), D("0.0060")),
+                    LevelChange("ask", D("101.010"), D("0.0090")),
+                ),
+            ),
+        )
+    ).book
+    old_wire = dumps(old)
+    result = reducer.apply(
+        (
+            envelope(
+                instrument,
+                key,
+                "delta",
+                (
+                    LevelChange("bid", D("99.0000"), D("0.01200")),
+                    bad_change,
+                ),
+                ordinal=2,
+            ),
+        )
+    )
+    assert result.recovery.reason == reason
+    assert not result.changed
+    assert result.book.bids is old.bids and result.book.asks is old.asks
+    assert result.book.revision == old.revision
+    assert result.book.quality.integrity == "invalid"
+    assert dumps(old) == old_wire
+    restored = BookReducer(instrument, key, segment_id="synthetic-segment")
+    restored.restore(loads(dumps(reducer.checkpoint())))
+    assert str(restored.book.bids[0].price) == "99.000"
+    assert str(restored.book.bids[0].quantity) == "0.0060"
+    assert restored.checkpoint() == reducer.checkpoint()
+
+
 def test_shared_candidates_preserve_checksum_rollback_and_lexical_updates():
     candidates = []
 
@@ -1059,6 +1241,176 @@ def test_ordered_deltas_match_independent_full_sort_across_transactions(
     assert (
         lexical(result.book) == lexical(replayed.book) == expected_levels(replacement)
     )
+
+
+@pytest.mark.parametrize("side", ["bid", "ask"])
+@pytest.mark.parametrize("truncate", [False, True])
+@pytest.mark.parametrize("position", [0, 64, 127])
+@pytest.mark.parametrize("operation", ["replace", "insert", "delete", "cancel"])
+def test_one_touched_price_preserves_order_spelling_and_candidate_identity(
+    side, truncate, position, operation
+):
+    checked, inspected = [], []
+
+    def checksum(bids, asks, info):
+        checked.append((bids, asks))
+        return "match"
+
+    def candidate(bids, asks, events):
+        inspected.append((bids, asks))
+
+    instrument, key, reducer = fixture_core(
+        depth=128,
+        truncate_depth=truncate,
+        checksum_calculator=checksum,
+        candidate_validator=candidate,
+    )
+    initial = tuple(
+        LevelChange(name, D(base + direction * index), D("1.000"))
+        for name, base, direction in (("bid", 500, -2), ("ask", 600, 2))
+        for index in range(128)
+    )
+    old = reducer.apply((envelope(instrument, key, changes=initial),)).book
+    old_wire = dumps(old)
+    levels = old.bids if side == "bid" else old.asks
+    price = levels[position].price
+    if operation in ("insert", "cancel"):
+        # Exercise insertion before the first, inside, and after the last level.
+        price += D(1 if side == "bid" else -1) * (-1 if position == 127 else 1)
+    quantities = (
+        ("0", "2.0000")
+        if operation == "replace"
+        else ("2.0000", "0")
+        if operation in ("delete", "cancel")
+        else ("1.000", "1.0000")
+    )
+    transaction = tuple(
+        envelope(
+            instrument,
+            key,
+            "delta",
+            (
+                LevelChange(
+                    side,
+                    price.quantize(D(spelling)),
+                    D(quantity),
+                    "incremental"
+                    if operation == "insert" and index == 1
+                    else "absolute",
+                ),
+            ),
+            ordinal=2,
+            event_index=index,
+            checksum=ChecksumInfo("synthetic", "match"),
+        )
+        for index, (spelling, quantity) in enumerate(
+            zip(("0.00", "0.0000"), quantities)
+        )
+    )
+    result = reducer.apply(transaction)
+    assert result.recovery is None
+    new = result.book.bids if side == "bid" else result.book.asks
+    expected = [level for level in levels if level.price != price]
+    if operation in ("replace", "insert"):
+        expected.append(Level(price.quantize(D("0.0000")), D("2.0000")))
+    expected.sort(key=lambda level: level.price, reverse=side == "bid")
+    if truncate:
+        expected = expected[:128]
+    assert tuple((str(level.price), str(level.quantity)) for level in new) == tuple(
+        (str(level.price), str(level.quantity)) for level in expected
+    )
+    assert all(
+        actual is previous
+        for actual, previous in zip(new, expected)
+        if actual.price != price
+    )
+    assert result.book.bids is checked[-1][0] is inspected[-1][0]
+    assert result.book.asks is checked[-1][1] is inspected[-1][1]
+    assert (result.book.asks if side == "bid" else result.book.bids) is (
+        old.asks if side == "bid" else old.bids
+    )
+    assert dumps(old) == old_wire
+
+
+@pytest.mark.parametrize("failure", ["checksum", "candidate"])
+@pytest.mark.parametrize("side", ["bid", "ask"])
+def test_one_touched_price_hook_rejection_retains_committed_state(side, failure):
+    rejecting = False
+    checked = []
+
+    def checksum(bids, asks, info):
+        checked.append((bids, asks))
+        return "wrong" if rejecting and failure == "checksum" else "match"
+
+    def candidate(bids, asks, events):
+        if rejecting and failure == "candidate":
+            raise ValueError("candidate_rejected")
+
+    instrument, key, reducer = fixture_core(
+        checksum_calculator=checksum,
+        candidate_validator=candidate,
+        sequence_validator=contiguous_sequence,
+    )
+    initial = tuple(
+        LevelChange(name, D(base + direction * index), D("1.000"))
+        for name, base, direction in (("bid", 500, -1), ("ask", 600, 1))
+        for index in range(128)
+    )
+    sequence = SequenceInfo("synthetic", last="1")
+    old = reducer.apply(
+        (envelope(instrument, key, changes=initial, sequence=sequence),)
+    ).book
+    old_wire = dumps(old)
+    old_bids, old_asks = reducer._bids, reducer._asks
+    rejecting = True
+    failed = reducer.apply(
+        (
+            envelope(
+                instrument,
+                key,
+                "delta",
+                (
+                    LevelChange(
+                        side,
+                        D("373.0000" if side == "bid" else "727.0000"),
+                        D("9.0000"),
+                    ),
+                ),
+                ordinal=2,
+                sequence=SequenceInfo("synthetic", last="2"),
+                checksum=ChecksumInfo("synthetic", "match"),
+            ),
+        )
+    )
+    assert failed.recovery.reason == (
+        "checksum_mismatch" if failure == "checksum" else "candidate_rejected"
+    )
+    assert checked[-1][0 if side == "bid" else 1][-1].quantity == 9
+    assert reducer.sequence is sequence
+    assert reducer._bids is old_bids and reducer._asks is old_asks
+    assert failed.book.bids is old.bids and failed.book.asks is old.asks
+    assert failed.book.revision == old.revision
+    assert failed.book.quality.integrity == "invalid"
+    assert not reducer.initialized and not reducer.synchronized
+    assert dumps(old) == old_wire
+    rejecting = False
+    recovered = reducer.apply(
+        (
+            envelope(
+                instrument,
+                key,
+                changes=initial,
+                ordinal=3,
+                sequence=SequenceInfo("synthetic", last="3"),
+                checksum=ChecksumInfo("synthetic", "match"),
+            ),
+        )
+    )
+    assert recovered.recovery is None
+    assert recovered.book.quality.integrity == "valid"
+    assert recovered.book.bids == old.bids and recovered.book.asks == old.asks
+    assert reducer.sequence.last == "3"
+    assert reducer.initialized and reducer.synchronized
 
 
 @pytest.mark.parametrize("failure", ["checksum", "candidate"])
