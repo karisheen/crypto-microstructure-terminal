@@ -89,6 +89,18 @@ function cpuSeconds(text) {
   requireThat(match, 'Unsupported ps CPU time format');
   return Number(match[1] ?? 0) * 86400 + Number(match[2] ?? 0) * 3600 + Number(match[3]) * 60 + Number(match[4]);
 }
+function nanoseconds(value) {
+  if (typeof value === 'bigint') return value >= 0n ? value : null;
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0) ? BigInt(value) : null;
+  }
+  if (typeof value === 'string' && value.length > 0 && !/[^0-9]/.test(value)) return BigInt(value);
+  return null;
+}
+export function freshLane(lane, staleNs) {
+  const age = nanoseconds(lane?.age_ns), stale = nanoseconds(staleNs);
+  return age !== null && stale !== null && age < stale;
+}
 function nativeKeys(frame) {
   return (frame.telemetry?.ingestion ?? []).filter(row => BigInt(row.reference_count) > 0n)
     .map(row => JSON.stringify(row.key)).sort();
@@ -133,33 +145,112 @@ function requirePrimaryOnly(frame, id) {
   'Expected only the exact primary native book and individual-trade owner');
 }
 
-// DOM context is observed independently of presentation-frame receipt. Keep only
-// one previous open-interest observation, never a history or values in the summary.
-// Mark and oracle must remain present; their prices need not move on every update.
-async function observeQuoteContext(page, scope, previous = null) {
-  const handle = await page.waitForFunction(({ scope, previous }) => {
-    const visible = node => !!node && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
-    const directory = document.querySelector('.live-directory');
-    const generation = directory?.getAttribute('data-generation');
-    if (directory?.getAttribute('data-session-id') !== scope.session
-      || generation !== scope.generation) return false;
-    const row = directory.querySelector(`tr[data-market-row="${scope.id}"]`);
-    const inspection = directory.querySelector(`[data-market-inspection="${scope.id}"]`);
-    const mark = inspection?.querySelector('[data-field="mark"]');
-    const oracle = inspection?.querySelector('[data-field="oracle"]');
-    const openInterest = inspection?.querySelector('[data-field="open_interest"]');
-    const mid = row?.querySelector('[data-field="mid"] strong');
-    const epoch = row?.getAttribute('data-quote-epoch');
-    if (!visible(row) || row.getAttribute('data-quote-state') !== 'current' || !epoch
-      || ![mid, mark, oracle, openInterest].every(node => visible(node) && /^\d+(?:\.\d+)?$/.test(node.textContent.trim()))) return false;
-    const values = { open_interest: openInterest.textContent.trim() };
-    if (previous && (generation !== previous.generation || epoch !== previous.epoch
-      || values.open_interest === previous.values.open_interest)) return false;
-    return { generation, epoch, values };
-  }, { scope, previous }, { timeout: WAIT_MS, polling: 'raf' });
-  const observed = performance.now();
-  try { return { observed, ...await handle.jsonValue() }; }
-  finally { await handle.dispose(); }
+function normalizedDecimal(value) {
+  if (typeof value !== 'string' || value.trim() !== value || !/^\d+(?:\.\d+)?$/.test(value)) return null;
+  const [integer, fraction = ''] = value.split('.');
+  const whole = integer.replace(/^0+/, '') || '0', tail = fraction.replace(/0+$/, '');
+  return tail ? `${whole}.${tail}` : whole;
+}
+
+// Retain only the latest independent receipt and the first qualifying context,
+// not a history. Values are used for correlation, never included in the summary.
+export function quoteContextFrame(frame, scope, observed) {
+  if (frame.session_id !== scope.session || frame.generation !== scope.generation) return null;
+  const row = frame.monitor?.rows.find(item => item.instrument_id === scope.id
+    && item.metadata_version === scope.metadataVersion);
+  if (row?.state !== 'current' || !Number.isSafeInteger(row.epoch) || row.epoch < 0
+    || !freshLane(row.context, frame.monitor.stale_ns) || row.context.channel !== 'activeAssetCtx') return null;
+  const received = nanoseconds(row.context.received_wall_ns);
+  const values = Object.fromEntries(['mark', 'oracle', 'open_interest']
+    .map(field => [field, normalizedDecimal(row.context[field])]));
+  if (received === null || Object.values(values).some(value => value === null)) return null;
+  return { id: scope.id, session: frame.session_id, generation: frame.generation, epoch: String(row.epoch),
+    received: String(received), values, observed, age_ns: row.context.age_ns, stale_ns: frame.monitor.stale_ns };
+}
+
+export function changedQuoteContext(previous, next) {
+  if (!previous || !next || !['id', 'session', 'generation', 'epoch'].every(key => previous[key] === next[key])
+    || previous.received === next.received) return false;
+  const before = normalizedDecimal(previous.values.open_interest), after = normalizedDecimal(next.values.open_interest);
+  return before !== null && after !== null && before !== after;
+}
+
+export function matchesQuoteContext(dom, frame) {
+  if (!frame || !['id', 'session', 'generation', 'epoch', 'received'].every(key => dom[key] === frame[key])
+    || !Number.isFinite(dom.observed) || !Number.isFinite(frame.observed)) return false;
+  for (const field of ['mark', 'oracle', 'open_interest']) {
+    const value = normalizedDecimal(dom.values[field]);
+    if (value === null || value !== normalizedDecimal(frame.values[field])) return false;
+  }
+  const age = nanoseconds(frame.age_ns), stale = nanoseconds(frame.stale_ns);
+  // Both timestamps are driver monotonic receipts, not exchange or wall clocks.
+  // A later frame can corroborate only this exact rendered context receipt.
+  const elapsed = BigInt(Math.ceil(Math.max(0, dom.observed - frame.observed) * 1_000_000));
+  return age !== null && stale !== null && age + elapsed < stale;
+}
+
+// This self-contained function also runs in Chromium. A DOM candidate alone is
+// not a freshness receipt: observeQuoteContext correlates it with independent wire evidence.
+export function sampleQuoteContext({ scope, previous = null }) {
+  const visible = node => !!node && node.getClientRects().length > 0
+    && node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  const numericText = (node, allowExplanation = false) => {
+    if (!visible(node)) return null;
+    const text = node.firstChild;
+    if (!text || text.nodeType !== Node.TEXT_NODE) return null;
+    const explanation = text.nextSibling;
+    if (explanation && (!allowExplanation || explanation.nodeType !== Node.ELEMENT_NODE
+      || explanation.tagName !== 'SMALL' || explanation.nextSibling
+      || explanation.childNodes.length !== 1 || explanation.firstChild.nodeType !== Node.TEXT_NODE
+      || explanation.firstChild.nodeValue !== 'Native base quantity; not quote notional')) return null;
+    const value = text.nodeValue.trim();
+    if (!/^\d+(?:\.\d+)?$/.test(value)) return null;
+    // Match normalizedDecimal without a closure dependency in page evaluation.
+    const [integer, fraction = ''] = value.split('.');
+    const whole = integer.replace(/^0+/, '') || '0', tail = fraction.replace(/0+$/, '');
+    return tail ? `${whole}.${tail}` : whole;
+  };
+  const directory = document.querySelector('.live-directory');
+  const generation = directory?.getAttribute('data-generation');
+  if (directory?.getAttribute('data-session-id') !== scope.session
+    || generation !== scope.generation) return false;
+  const row = directory.querySelector(`tr[data-market-row="${scope.id}"]`);
+  const inspection = directory.querySelector(`[data-market-inspection="${scope.id}"]`);
+  const mark = inspection?.querySelector('[data-field="mark"]');
+  const oracle = inspection?.querySelector('[data-field="oracle"]');
+  const openInterest = inspection?.querySelector('[data-field="open_interest"]');
+  const mid = row?.querySelector('[data-field="mid"] strong');
+  const epoch = row?.getAttribute('data-quote-epoch');
+  if (!visible(row) || row.getAttribute('data-quote-state') !== 'current' || !epoch || !/^\d+$/.test(epoch)
+    || numericText(mid) === null) return false;
+  const values = { mark: numericText(mark), oracle: numericText(oracle), open_interest: numericText(openInterest, true) };
+  if (Object.values(values).some(value => value === null)) return false;
+  // LiveDirectory/MarketRow exposes no context freshness attribute. Its existing
+  // Reference receipt label distinguishes retained old values from a new update.
+  const receivedLabel = [...inspection.querySelectorAll('dt')].find(node => node.textContent === 'Reference received UTC');
+  const receivedNode = receivedLabel?.nextElementSibling?.querySelector('small');
+  const receivedText = visible(receivedNode) && /^(\d+) ns$/.exec(receivedNode.textContent);
+  if (!receivedText) return false;
+  const received = String(BigInt(receivedText[1]));
+  if (previous && (scope.id !== previous.id || scope.session !== previous.session
+    || generation !== previous.generation || epoch !== previous.epoch || received === previous.received
+    || values.open_interest === previous.values.open_interest)) return false;
+  return { id: scope.id, session: scope.session, generation, epoch, received, values };
+}
+export async function observeQuoteContext(page, scope, previous = null, currentFrame) {
+  requireThat(typeof currentFrame === 'function', 'Rendered quote context requires independent freshness evidence');
+  const end = performance.now() + WAIT_MS;
+  while (performance.now() < end) {
+    const handle = await page.waitForFunction(sampleQuoteContext, { scope, previous },
+      { timeout: Math.max(1, end - performance.now()), polling: 'raf' });
+    const observed = performance.now();
+    let candidate;
+    try { candidate = { observed, ...await handle.jsonValue() }; }
+    finally { await handle.dispose(); }
+    if (matchesQuoteContext(candidate, currentFrame())) return candidate;
+    await pause(Math.min(25, Math.max(0, end - performance.now())));
+  }
+  throw new MeasurementError('Timed out: rendered quote context matching fresh independent same-owner evidence');
 }
 
 // This document-start observer owns only a closure and reports two small identity
@@ -318,26 +409,20 @@ async function run() {
       latest = frame;
       if (ownershipGuard) requireThat(nativeOwnership(frame) === ownershipGuard,
         'Passive discovery or quote monitoring changed native primary or analytical ownership');
-      if (quoteProbe && frame.session_id === quoteProbe.session && frame.generation === quoteProbe.generation) {
-        const row = frame.monitor?.rows.find(item => item.instrument_id === quoteProbe.id
-          && item.metadata_version === quoteProbe.metadataVersion);
-        const fresh = lane => lane && BigInt(lane.age_ns) >= 0n && BigInt(lane.age_ns) < BigInt(frame.monitor.stale_ns);
+      if (quoteProbe) {
         const now = performance.now();
-        const touch = row?.state === 'current' && fresh(row.touch) && row.touch.channel === 'bbo'
+        const reference = quoteContextFrame(frame, quoteProbe, now);
+        quoteProbe.currentContext = reference;
+        const row = frame.session_id === quoteProbe.session && frame.generation === quoteProbe.generation
+          ? frame.monitor?.rows.find(item => item.instrument_id === quoteProbe.id
+            && item.metadata_version === quoteProbe.metadataVersion) : null;
+        const touch = row?.state === 'current' && freshLane(row.touch, frame.monitor.stale_ns) && row.touch.channel === 'bbo'
           && typeof row.touch.mid === 'string';
-        const reference = fresh(row?.context) && row.context.channel === 'activeAssetCtx'
-          && typeof row.context.mark === 'string' && typeof row.context.oracle === 'string'
-          && typeof row.context.open_interest === 'string';
         if (touch) quoteProbe.touchAt ??= now;
         if (reference) {
           quoteProbe.contextAt ??= now;
-          if (!quoteProbe.firstContext) quoteProbe.firstContext = { epoch: row.epoch,
-            received: row.context.received_wall_ns, open_interest: row.context.open_interest };
-          else if (row.epoch === quoteProbe.firstContext.epoch
-            && row.context.received_wall_ns !== quoteProbe.firstContext.received
-            && row.context.open_interest !== quoteProbe.firstContext.open_interest) {
-            quoteProbe.contextChangedAt ??= now;
-          }
+          if (!quoteProbe.firstContext) quoteProbe.firstContext = reference;
+          else if (changedQuoteContext(quoteProbe.firstContext, reference)) quoteProbe.contextChangedAt ??= now;
         }
         if (touch && reference) quoteProbe.jointAt ??= now;
       }
@@ -653,14 +738,15 @@ async function run() {
       const watchRequestsBefore = apiCounts['POST /api/v1/display/watch'] ?? 0;
       quoteProbe = { id: HYPE, metadataVersion: hype.metadata_version, session: latest.session_id,
         generation: latest.generation, started: performance.now(),
-        touchAt: null, contextAt: null, jointAt: null, contextChangedAt: null, firstContext: null };
+        touchAt: null, contextAt: null, jointAt: null, contextChangedAt: null, firstContext: null, currentContext: null };
       const quoteScope = { id: HYPE, session: quoteProbe.session, generation: quoteProbe.generation };
       // Arm the rendered observer before the click, not after a frame qualifies.
-      const firstDOMPending = observeQuoteContext(page, quoteScope);
+      const currentQuoteFrame = () => quoteProbe?.currentContext;
+      const firstDOMPending = observeQuoteContext(page, quoteScope, null, currentQuoteFrame);
       void firstDOMPending.catch(() => {}); // Context cleanup cancels it if the click fails.
       await hypeRow.getByRole('button', { name: `Monitor ${HYPE}`, exact: true }).click();
       const firstDOMContext = await firstDOMPending;
-      const changedDOMContext = await observeQuoteContext(page, quoteScope, firstDOMContext);
+      const changedDOMContext = await observeQuoteContext(page, quoteScope, firstDOMContext, currentQuoteFrame);
       await until(() => quoteProbe.jointAt !== null && latest.monitor.rows.length === 13
         && latest.monitor.connections === 4, 'explicitly monitored HYPE current touch and independently fresh derivative context');
       await until(() => quoteProbe.contextChangedAt !== null, 'subsequent same-epoch HYPE open-interest context change with mark and oracle');
@@ -711,8 +797,8 @@ async function run() {
       await until(() => latest.session_id === session && latest.generation === reply.generation && latest.monitor?.subscriptions === 48
         && latest.monitor.connections === 4 && latest.monitor.rows.length === 48
         && new Set(latest.monitor.rows.map(row => row.instrument_id)).size === 48
-        && latest.monitor.rows.every(row => exact.get(row.instrument_id) === row.metadata_version && row.state === 'current' && row.touch
-          && BigInt(row.touch.age_ns) < BigInt(latest.monitor.stale_ns)), '48 current quote rows admitted by the actual presentation stream');
+        && latest.monitor.rows.every(row => exact.get(row.instrument_id) === row.metadata_version && row.state === 'current'
+          && freshLane(row.touch, latest.monitor.stale_ns)), '48 current quote rows admitted by the actual presentation stream');
       requireThat(JSON.stringify(nativeKeys(latest)) === JSON.stringify(keysBefore), 'Quote watch acquired or changed native depth subscriptions');
       summary.measurements.quote_stress = { eligible_catalog_count: eligible.length, instruments: 48, quote_readers: 4,
         venue_instruments: Object.fromEntries([...new Set(candidates.map(item => item.venue))]
@@ -792,7 +878,9 @@ async function run() {
   if (!summary.success) process.exitCode = 1;
 }
 
-await run().catch(error => {
-  console.error(error instanceof MeasurementError ? error.message : `Measurement setup/output failed (${error?.code ?? error?.name ?? 'Error'}); no payload retained`);
-  process.exitCode = 1;
-});
+if (import.meta.main) {
+  await run().catch(error => {
+    console.error(error instanceof MeasurementError ? error.message : `Measurement setup/output failed (${error?.code ?? error?.name ?? 'Error'}); no payload retained`);
+    process.exitCode = 1;
+  });
+}

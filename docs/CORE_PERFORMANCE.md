@@ -13,6 +13,31 @@ compare `b8106040` with the final qualified application, including real browser
 replay returns, renderer traces, task latency and advancing controls. The
 component comparisons below deliberately have different bases and populations.
 
++## Authored quote context
++
++With the locked Python environment, frontend packages, Node 22.22 and the
++matching Playwright Chromium installed, run from the repository root:
++
++```sh
++npm --prefix frontend run build
++node --test tools/measure_display.test.mjs
++out="$(mktemp -d)/observation"
++UV_PROJECT_ENVIRONMENT="$PWD/.venv" node tools/measure_display.mjs --output "$out"
++```
++
++The measurement starts its own authored loopback backend and writes
++`summary.json` outside the checkout. A current touch does not prove fresh
++derivative context. The rendered value must match an independently observed
++fresh context with the same receipt, generation and epoch. The base-unit
++note is not part of the number, and a change in decimal spelling is not a
++change in open interest. The same nonnegative, strictly below-cutoff age
++rule applies during the 48-instrument watch.
++
++In one Intel Mac Chromium run, the first qualifying rendered context took
++652 ms from monitoring and a subsequent same-epoch change took 906 ms from
++that same start. There were no browser errors or remaining owners. This
++checks the observer, not an application speedup or exchange-to-paint delay.
++
 ## Phase IV.7 — Synthetic stabilization boundaries
 
 Prior source: main `37219e4ed58841e719e39764adc67856e3fb34fe` **plus local
