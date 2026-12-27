@@ -288,6 +288,10 @@ analytics, adapters, recording/replay and simulations. Each browser document own
 session and replay cursor; feeds may be shared, selections are not. `src/market_intelligence/`
 reads local catalogs with no default acquisition. The [legacy Streamlit client](docs/LEGACY.md)
 uses the same native API.
++
++The [offline display check](docs/CORE_PERFORMANCE.md#authored-quote-context)
++measures the built terminal against authored inputs. It does not need a live
++feed or a local recording.
 
 [API](docs/API.md) · [Analytics](docs/ANALYTICS.md) · [Terminal controls](docs/TERMINAL.md) · [Auction desk guide](docs/trader-first-terminal/README.md) · [Chart desk guide](docs/analytical-workstation-pr91/README.md) ·
 [Stability review](docs/STABILITY_REVIEW.md) · [Readiness and limits](docs/READINESS.md)
