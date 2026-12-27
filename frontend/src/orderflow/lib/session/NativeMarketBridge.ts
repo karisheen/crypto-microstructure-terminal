@@ -466,10 +466,16 @@ export class NativeMarketBridge {
       });
     }
     if (this.retainedDirty) {
-      this.retainedInstrumentIds = [...new Set(this.retained
-        .filter(trade => selected.has(trade.instrument_id) && !this.lossFrontiers.has(trade.stream_id) &&
-          !trade.trade.is_subscription_history)
-        .map(trade => trade.instrument_id))];
+      const represented = new Set<string>();
+      if (selected.size) {
+        for (const trade of this.retained) {
+          if (!selected.has(trade.instrument_id) || this.lossFrontiers.has(trade.stream_id) ||
+              trade.trade.is_subscription_history) continue;
+          represented.add(trade.instrument_id);
+          if (represented.size === selected.size) break;
+        }
+      }
+      this.retainedInstrumentIds = [...represented];
       this.retainedDirty = false;
     }
     const continuity = [...this.streamContinuity.values()]

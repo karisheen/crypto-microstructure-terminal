@@ -1069,6 +1069,81 @@ test('retained print readiness survives a peer filling the tape and clears with 
   assert.equal(store.getState().displayStatus.displayTimeMs, null);
 });
 
+test('retained readiness preserves eligible first-seen order without truncating tape or studies', () => {
+  const { store, bridge } = setup();
+  const peer = quotedInstrument('two', 'USD'), third = quotedInstrument('three', 'USD');
+  const excluded = quotedInstrument('four', 'BRL');
+  const instruments = [primary, peer, third, excluded];
+  store.getState().setVenue('all-spot'); store.getState().setSelectedVenues([]); bridge.configure();
+  const peerRow = (event: number) => trade(event, { instrument_id: peer.instrument_id, stream_id: 'peer' });
+  const thirdRow = (event: number) => trade(event, { instrument_id: third.instrument_id, stream_id: 'third' });
+  const rows = [
+    trade(0, { trade: { ...trade(0).trade, is_subscription_history: true } }),
+    trade(1, { instrument_id: peer.instrument_id, stream_id: 'lost' }),
+    thirdRow(2), thirdRow(3), trade(4),
+    trade(5, { instrument_id: excluded.instrument_id, stream_id: 'excluded' }),
+    trade(6), peerRow(7), thirdRow(8), peerRow(9),
+  ];
+  const loss_frontiers = [{ instrument_id: peer.instrument_id, stream_id: 'lost',
+    reason: 'analytical_overflow', through: trade(1).cursor }];
+  bridge.accept(page(rows, { instruments, loss_frontiers }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds,
+    [third.instrument_id, primary.instrument_id, peer.instrument_id]);
+  assert.deepEqual(store.getState().recentTrades.map(item => item.native!.cursor.event).sort((a, b) => a - b),
+    [0, 2, 3, 4, 6, 7, 8, 9]);
+  assert.equal(store.getState().session?.trades, 7);
+  assert.equal(store.getState().currentCandle?.volume, 7);
+  bridge.accept(page([], { cursor: trade(10).cursor, instruments, loss_frontiers,
+    retention: { floor: trade(3).cursor, stream_floors: {} } }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds,
+    [primary.instrument_id, peer.instrument_id, third.instrument_id]);
+  assert.equal(store.getState().session?.trades, 5);
+  bridge.accept(page([], { cursor: trade(11).cursor, instruments, loss_frontiers,
+    retention: { floor: trade(3).cursor, stream_floors: { stream: trade(6).cursor, peer: trade(7).cursor } } }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds, [third.instrument_id, peer.instrument_id]);
+  assert.equal(store.getState().session?.trades, 2);
+  bridge.accept(page([], { cursor: trade(12).cursor, instruments, loss_frontiers,
+    retention: { floor: trade(9).cursor, stream_floors: {} } }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds, []);
+  assert.equal(store.getState().session, null);
+});
+
+test('retained readiness follows analytical loss recovery, stream gaps and rewind re-admission', () => {
+  const { store, bridge } = setup();
+  const peer = quotedInstrument('two', 'USD'), instruments = [primary, peer];
+  const peerRow = (event: number) => trade(event, { instrument_id: peer.instrument_id, stream_id: 'peer' });
+  store.getState().setVenue('all-spot'); store.getState().setSelectedVenues([]); bridge.configure();
+  bridge.accept(page([peerRow(0), trade(1)], { instruments }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds, [peer.instrument_id, primary.instrument_id]);
+  bridge.accept(page([], { cursor: trade(1).cursor, instruments, loss_frontiers: [
+    { instrument_id: peer.instrument_id, stream_id: 'peer', reason: 'analytical_overflow', through: trade(0).cursor },
+  ] }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds, [primary.instrument_id]);
+  assert.equal(store.getState().session?.trades, 1);
+  bridge.accept(page([], { cursor: trade(1).cursor, instruments, loss_frontiers: [] }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds, [peer.instrument_id, primary.instrument_id]);
+  assert.equal(store.getState().session?.trades, 2);
+  bridge.accept(page([], { cursor: trade(2).cursor, instruments,
+    boundaries: [boundary(2, { instrument_id: peer.instrument_id, stream_id: 'peer' })] }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds, [primary.instrument_id]);
+  const history = peerRow(3);
+  bridge.accept(page([{ ...history, trade: { ...history.trade, is_subscription_history: true } }], { instruments }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds, [primary.instrument_id]);
+  bridge.accept(page([peerRow(4)], { instruments }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds, [primary.instrument_id, peer.instrument_id]);
+  assert.equal(store.getState().session?.trades, 2);
+  assert.equal(store.getState().recentTrades.length, 3);
+  bridge.accept(page([], { cursor: trade(6).cursor, instruments,
+    boundaries: [boundary(5), boundary(6, { instrument_id: peer.instrument_id, stream_id: 'peer' })] }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds, []);
+  assert.equal(store.getState().session, null);
+  bridge.accept(page([peerRow(0)], { instruments, gap: true }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds, [peer.instrument_id]);
+  bridge.accept(page([trade(1)], { instruments }));
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds, [peer.instrument_id, primary.instrument_id]);
+  assert.equal(store.getState().session?.trades, 2);
+});
+
 test('session display time follows paused and rewound source time, never request wall time', () => {
   const { store, bridge } = setup();
   const start = 1_700_000_000_000_000_000n;
@@ -1193,6 +1268,36 @@ test('late baseline volume invalidates cached Z scores including zero variance t
   bridge.accept(page([row(6, 1, 101, 2), row(7, 61, 100, 1)], { display_frontier_ns: frontier }));
   assert.equal(store.getState().currentCandle?.levels.get(100)?.zScore, 2);
   assert.equal(store.getState().currentCandle?.levels.get(101)?.zScore, -2);
+});
+
+test('fractional native prices score exact footprint keys before and after late baseline mutations', () => {
+  const { store, bridge } = setup();
+  store.getState().setTimeframe('1m'); bridge.configure();
+  const origin = 1_700_000_040_000_000_000n;
+  const low = '100.06100000000000000001', high = '100.11200000000000000001';
+  const row = (event: number, second: number, price: string, volume: number) => trade(event, {
+    display_time_ns: String(origin + BigInt(second) * 1_000_000_000n),
+    base_quantity: String(volume), trade: { ...trade(event).trade, price },
+  });
+  const frontier = String(origin + 61_000_000_000n);
+  bridge.accept(page([row(0, 0, low, 1), row(1, 1, high, 3), row(2, 60, low, 4), row(3, 61, high, 2)]));
+  store.getState().setTickSize(0.05); bridge.configure();
+  assert.deepEqual(store.getState().currentCandle?.sortedPrices, [100.05, 100.1]);
+  assert.equal(store.getState().currentCandle?.levels.get(100.05)?.zScore, 2);
+  assert.equal(store.getState().currentCandle?.levels.get(100.1)?.zScore, 0);
+  bridge.accept(page([row(4, 61, low, 1), row(5, 1, high, 2)], { display_frontier_ns: frontier }));
+  // Pending current work is scored before the late print changes the baseline.
+  assert.equal(store.getState().currentCandle?.levels.get(100.05)?.zScore, 3);
+  assert.equal(store.getState().currentCandle?.levels.get(100.1)?.zScore, 0);
+  assert.equal(store.getState().candles[0]?.levels.get(100.05)?.zScore, -1);
+  assert.equal(store.getState().candles[0]?.levels.get(100.1)?.zScore, 1);
+  bridge.accept(page([row(6, 61, low, 1)], { display_frontier_ns: frontier }));
+  assert.equal(store.getState().currentCandle?.levels.get(100.05)?.zScore, 1.5);
+  assert.equal(store.getState().currentCandle?.levels.get(100.1)?.zScore, -0.5);
+  assert.equal(store.getState().currentCandle?.levels.get(100.05)?.isHighVolume, false);
+  assert.equal(store.getState().currentCandle?.volume, 8);
+  assert.equal(store.getState().session?.trades, 7);
+  assert.equal(store.getState().recentTrades[0]?.native?.trade.price, low);
 });
 
 test('explicit source mode changes fence cached display studies even with a reused generation', () => {
