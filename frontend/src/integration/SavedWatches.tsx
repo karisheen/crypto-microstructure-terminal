@@ -33,7 +33,7 @@ export function SavedWatches() {
   const restore = async () => {
     if (operation.current || busy || !favorites.saved) return;
     const saved = favorites.saved;
-    let reason: string | null = null;
+    let reason: string | null;
     if (!live) reason = 'Restore requires the current live display source. No source was changed and no markets were requested.';
     else if (!connected || !frame || frame.status !== 'live') reason = 'Connect the current live display source before restoring. No markets were requested.';
     else if (!catalog || terminal.catalogError || terminal.metadataError) reason = 'Current source metadata is unavailable. No markets were requested.';

@@ -25,7 +25,33 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-offline
+      - &setup-python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13.5"
+      - &setup-uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.8.4"
+          enable-cache: true
+          save-cache: ${{ github.job == 'checks' }}
+      - &install-python
+        name: Install locked Python dependencies
+        shell: bash
+        run: uv sync --locked --python 3.13.5 --group dev
+      - &setup-node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22.22.0"
+          package-manager-cache: false
+      - name: Cache npm content
+        uses: actions/cache@v6
+        with: &npm-cache
+          path: ~/.npm/_cacache
+          key: npm-10-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package-lock.json') }}
+      - name: Install locked frontend dependencies
+        shell: bash
+        run: npm --prefix frontend ci --prefer-offline
       - name: Run offline tests, scoped lint, format, types and frontend build
         run: ./tools/check.sh --durations=20
       - name: Discover Chromium coverage
@@ -41,6 +67,8 @@ jobs:
   chromium:
     name: chromium (${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
+    # Shards restore caches; only checks publishes updates.
+    cache-mode: read
     # Setup, build and one serial Chromium shard share this job budget.
     # Individual test deadlines and zero retries still apply.
     timeout-minutes: 45
@@ -50,9 +78,18 @@ jobs:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-offline
+      - *setup-python
+      - *setup-uv
+      - *install-python
+      - *setup-node
+      - name: Restore npm content
+        uses: actions/cache/restore@v6
+        with: *npm-cache
+      - name: Install locked frontend dependencies
+        shell: bash
         env:
           npm_config_audit: "false"
+        run: npm --prefix frontend ci --prefer-offline
       - name: Build locked production frontend
         working-directory: frontend
         run: ./node_modules/.bin/vite build
