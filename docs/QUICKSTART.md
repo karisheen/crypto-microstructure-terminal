@@ -125,12 +125,16 @@ The [display-only controls](#display-only-controls-and-boundaries) still apply.
 
 For the separate **display-only desk**, use the
 [exact authored localhost launch](live-display/README.md#exact-offline-launch).
-The guide uses this publication checkout's `.venv` and existing
-`frontend/node_modules`, with an overridable `NODE_BIN` default of
-`"$ROOT/../limit-orderbook-b2-pr1/.tools/node/bin"`; it does not assume local
-`.tools` or install/fetch dependencies. Its build disables npm network access and
-update/audit/funding notices. If `frontend/dist` is already built for this
-checkout, run this from the repository root and open **http://127.0.0.1:8026/**:
+The guide uses this checkout's existing `.venv` and `frontend/node_modules`,
+provisioned according to the
+[locked runtime and dependency policy](DEVELOPMENT.md#runtime-and-dependency-policy).
+`NODE_BIN` defaults to the bin directory of provisioned `node` on `PATH`;
+an explicit override must be an absolute directory with executable `node` and
+`npm`. No neighboring checkout or local `.tools` directory is required.
+Missing tooling is a stop condition: provision separately, not during launch.
+The build disables npm network access and update/audit/funding notices.
+If `frontend/dist` is already built for this checkout, run this from the
+repository root and open **http://127.0.0.1:8026/**:
 
 ```sh
 env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \

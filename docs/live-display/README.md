@@ -26,11 +26,14 @@ opens the bundled historical study with `tapephase replay` or `lob replay`.
 For a manual authored display instead, follow the steps below.
 
 From the repository root, use the already provisioned, lockfile-matching Python
-**3.13.5** environment at `.venv` and existing `frontend/node_modules`.
+**3.13.5** environment at `.venv` and existing `frontend/node_modules`; follow the
+[locked runtime and dependency policy](../DEVELOPMENT.md#runtime-and-dependency-policy)
+for separate provisioning.
 As in the [ordinary desk's tooling setup](../trader-first-terminal/README.md#start-controlled-inputs-not-providers),
-this publication checkout defaults to Node **22.22.0** / npm **10.9.4** read-only
-from the neighboring B.2 checkout. Set `NODE_BIN` to another absolute provisioned
-toolchain path if needed; a local `.tools/node/bin` is optional, not assumed.
+use provisioned Node **22.22.0** / npm **10.9.4**. `NODE_BIN` defaults to the bin
+directory of `node` on `PATH`, or may explicitly name an absolute directory
+containing executable `node` and `npm`. No neighboring checkout or local
+`.tools/node/bin` is required.
 No uv invocation, dependency installation, update or fetch is needed. If tooling
 is missing, stop and resolve provisioning separately.
 
@@ -40,7 +43,23 @@ In a new terminal, build this checkout's frontend and start the service:
 umask 077
 ROOT="$(pwd -P)"
 PYTHON="$ROOT/.venv/bin/python"
-NODE_BIN="${NODE_BIN:-$ROOT/../limit-orderbook-b2-pr1/.tools/node/bin}"
+if [ -z "${NODE_BIN:-}" ]; then
+  node_exe="$(command -v node)" || {
+    printf '%s\n' 'Missing provisioned node on PATH; provision separately or set NODE_BIN.' >&2
+    exit 1
+  }
+  case "$node_exe" in
+    /*) ;;
+    */*) node_exe="$ROOT/$node_exe" ;;
+    *) printf '%s\n' 'Cannot locate node; set an absolute NODE_BIN.' >&2; exit 1 ;;
+  esac
+  NODE_BIN="$(dirname "$node_exe")" || exit 1
+  unset node_exe
+fi
+case "$NODE_BIN" in
+  /*) ;;
+  *) printf '%s\n' 'NODE_BIN must be an absolute directory.' >&2; exit 1 ;;
+esac
 test -x "$PYTHON" && test -x "$NODE_BIN/node" && test -x "$NODE_BIN/npm" || exit 1
 test -d "$ROOT/frontend/node_modules" || exit 1
 env -i PATH="$NODE_BIN:/usr/bin:/bin" HOME="$HOME" \

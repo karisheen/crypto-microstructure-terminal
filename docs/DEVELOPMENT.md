@@ -25,8 +25,8 @@ unbounded latest-version install. `requirements.txt` retains a pip-compatible
 list of the same direct runtime and development pins for the Streamlit path;
 it is **not** a substitute for the full transitive lock.
 
-From the repository root, install uv and CPython through your preferred native
-package manager, then initialize the default environment:
+From the repository root, install uv, CPython and Node/npm through your preferred
+native package manager. Put Node/npm on `PATH`, then initialize the default environment:
 
 ```sh
 uv python install 3.13.5
@@ -338,15 +338,18 @@ permissions; there is no automatic deployment.
   succeed, downloads every `chromium-coverage-*` artifact and verifies with
   `tools/chromium-report.mjs` that the shards partition the discovered tests.
 
-Current browser discovery is **220 tests**, with a **220-test minimum floor**.
-Preserve the original three live-only skips in `recording.spec.ts`,
-`source-experience.spec.ts` and `streaming-metadata.spec.ts`, and exactly one
-attempt per discovered case (zero retries). A reconciled successful offline
-receipt therefore accounts for 217 passes and those three skips; discovery
-alone is not a passing receipt. The earlier 208-test inventory (205 passes,
-three skips) is historical, before Phase IV.6. Reconcile the candidate's actual
-discovery against all shard receipts without weakening the floor, exclusions
-or existing gates. CI never enables live sources.
+Browser discovery has a **220-test minimum floor**, not a fixed current total.
+Preserve exactly the three live-only case identities named in
+`tools/chromium-report.mjs` (in `recording.spec.ts`,
+`source-experience.spec.ts` and `streaming-metadata.spec.ts`), and exactly one
+attempt per discovered case (zero retries). A successful offline receipt
+accounts for (the build's discovered total minus three) passes and exactly
+those three skips; discovery alone is not a passing receipt. The 220-test inventory
+(217 passes, three skips) was already historical by PR #74, which discovered
+229 tests. The earlier 208-test inventory (205 passes, three skips) is
+historical, before Phase IV.6. Reconcile the candidate's actual discovery
+against all shard receipts without weakening the floor, exclusions or existing
+gates. CI never enables live sources.
 
 Shards run on isolated runners rather than as extra Playwright workers against
 one shared backend. `serve` is a single-worker process whose sessions, leases
@@ -430,8 +433,8 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 ```
 
-The check script also recognizes the local Node installation at
-`.tools/node/bin`. CI installs Node 22 and uses `npm ci --prefer-offline` with
+For its own gates, the check script also recognizes the local Node installation
+at `.tools/node/bin`. CI installs Node 22 and uses `npm ci --prefer-offline` with
 the committed lock. Only dependency downloads are cached, not `node_modules`,
 virtual environments, or a running server. Installation may access package registries;
 no live-market probe belongs in the offline CI job.

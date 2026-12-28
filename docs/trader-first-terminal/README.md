@@ -81,22 +81,43 @@ source eligibility.
 ## Start controlled inputs, not providers
 
 Use the already provisioned locked Python 3.13.5 / uv 0.8.4 and Node 22.22.0 /
-npm 10.9.4 environment. No installs or dependency changes. Commands below are
-operator instructions, **not results of this design review**. Stop if prerequisites
-or strict inspection fail. Keep generated inputs, state and logs outside every
-checkout; never reuse another owner's state or stop their server.
+npm 10.9.4 environment from the
+[locked runtime and dependency policy](../DEVELOPMENT.md#runtime-and-dependency-policy).
+No installs or dependency changes. Commands below are operator instructions,
+**not results of this design review**. Stop if prerequisites or strict inspection
+fail. Keep generated inputs, state and logs outside every checkout; never reuse
+another owner's state or stop their server.
 
-**This publication checkout uses `.venv`, its existing `frontend/node_modules`,
-and the provisioned Node toolchain read-only from the neighboring B.2 checkout.**
+**This checkout uses its existing `.venv` and `frontend/node_modules`, with the
+provisioned Node toolchain on `PATH`; no neighboring checkout is required.**
 From this repository root, set the tools once in the terminal you will use below.
-Override `UV_PROJECT_ENVIRONMENT` or `NODE_BIN` with absolute provisioned paths if
-needed; do not install dependencies or write/build in the other checkout.
+`NODE_BIN` defaults to the bin directory of `node` on `PATH`. Override
+`UV_PROJECT_ENVIRONMENT` or `NODE_BIN` with absolute provisioned paths if needed;
+`NODE_BIN` must contain executable `node` and `npm`. If tooling is missing, stop
+and provision separately. Do not install dependencies during these launches.
 
 ```sh
 set -e
 ROOT="$(pwd -P)"
 export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-$ROOT/.venv}"
-export NODE_BIN="${NODE_BIN:-$ROOT/../limit-orderbook-b2-pr1/.tools/node/bin}"
+if [ -z "${NODE_BIN:-}" ]; then
+  node_exe="$(command -v node)" || {
+    printf '%s\n' 'Missing provisioned node on PATH; provision separately or set NODE_BIN.' >&2
+    exit 1
+  }
+  case "$node_exe" in
+    /*) ;;
+    */*) node_exe="$ROOT/$node_exe" ;;
+    *) printf '%s\n' 'Cannot locate node; set an absolute NODE_BIN.' >&2; exit 1 ;;
+  esac
+  NODE_BIN="$(dirname "$node_exe")" || exit 1
+  unset node_exe
+fi
+case "$NODE_BIN" in
+  /*) ;;
+  *) printf '%s\n' 'NODE_BIN must be an absolute directory.' >&2; exit 1 ;;
+esac
+export NODE_BIN
 export PATH="$NODE_BIN:$PATH"
 PYTHON="$UV_PROJECT_ENVIRONMENT/bin/python"
 test -x "$PYTHON" && test -x "$NODE_BIN/node" && test -x "$NODE_BIN/npm" \
@@ -116,6 +137,8 @@ PRIVATE="$(mktemp -d "${TMPDIR:-/tmp}/auction-pr10.XXXXXX")"
 PRIVATE="$(cd "$PRIVATE" && pwd -P)"
 mkdir "$PRIVATE/home" "$PRIVATE/tmp"
 env -i PATH="$NODE_BIN:/usr/bin:/bin" HOME="$PRIVATE/home" TMPDIR="$PRIVATE/tmp" \
+  npm_config_offline=true npm_config_update_notifier=false \
+  npm_config_audit=false npm_config_fund=false \
   npm --prefix "$ROOT/frontend" run build >"$PRIVATE/build.log" 2>&1
 env -i PATH="$NODE_BIN:/usr/bin:/bin" HOME="$PRIVATE/home" TMPDIR="$PRIVATE/tmp" \
   PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -m tools.pr10_controlled \
@@ -146,7 +169,9 @@ uv run --locked --offline --no-sync python tools/pr91_native_population.py \
 CAPTURE="$NATIVE/pr91-native-depth-v1"
 uv run --locked --offline --no-sync python -m src.workstation.cli inspect \
   "$CAPTURE" --limit 10 >"$RUN/inspect.json" 2>"$RUN/inspect.log"
-npm --prefix frontend run build >"$RUN/build.log" 2>&1
+env -i PATH="$NODE_BIN:/usr/bin:/bin" HOME="$HOME" npm_config_offline=true npm_config_update_notifier=false \
+  npm_config_audit=false npm_config_fund=false \
+  npm --prefix frontend run build >"$RUN/build.log" 2>&1
 uv run --locked --offline --no-sync python -m src.workstation.cli serve \
   --host 127.0.0.1 --port 8000 --state-dir "$RUN/state" \
   --capture "$CAPTURE" >"$RUN/server.log" 2>&1
