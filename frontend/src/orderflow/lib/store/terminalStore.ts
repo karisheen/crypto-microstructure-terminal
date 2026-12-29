@@ -79,7 +79,7 @@ export interface MarketDataState {
   orderBook: NormalizedOrderBook | null;
   aggregatedBook: AggregatedOrderBook | null;
   obiHistory: OBISnapshot[];
-  currentOBI: number;
+  currentOBI: OBISnapshot | null;
   flowBars: FlowBar[]; // completed 1-second bars
   liveBar: FlowBar | null; // bar still being built
   session: SessionStats | null;
@@ -157,7 +157,7 @@ const INITIAL_MARKET: MarketDataState = {
   orderBook: null,
   aggregatedBook: null,
   obiHistory: [],
-  currentOBI: 0,
+  currentOBI: null,
   flowBars: [],
   liveBar: null,
   session: null,
@@ -207,6 +207,20 @@ export const createTerminalStore = () => {
       applyMarketDataBatch: (batch) =>
         set((s) => {
           for (const trade of batch.trades) recentTradeBuffer.push(trade);
+          const previous = s.currentOBI, next = batch.obi;
+          const sameObi = previous === next || (previous !== null && next !== null &&
+            previous.revisionKey === next.revisionKey &&
+            previous.timestamp === next.timestamp && previous.value === next.value &&
+            previous.bidVolume === next.bidVolume && previous.askVolume === next.askVolume &&
+            previous.radius === next.radius && previous.midpoint === next.midpoint &&
+            previous.quote === next.quote && previous.members === next.members);
+          let obiHistory = s.obiHistory;
+          if (next === null) {
+            if (obiHistory.length) obiHistory = [];
+          } else if (!sameObi) {
+            obiHistory = obiHistory.slice(Math.max(0, obiHistory.length - MAX_OBI_POINTS + 1));
+            obiHistory.push(next);
+          }
           return {
             recentTrades: batch.trades.length ? recentTradeBuffer.newestFirst() : s.recentTrades,
             orderBook: batch.orderBook,
@@ -214,11 +228,8 @@ export const createTerminalStore = () => {
             currentCandle: batch.candle,
             volumeProfile: batch.volumeProfile,
             ticker: batch.ticker,
-            currentOBI: batch.obi?.value ?? (batch.aggregatedBook ? s.currentOBI : 0),
-            obiHistory: batch.obi && (s.obiHistory.at(-1)?.timestamp !== batch.obi.timestamp ||
-              s.obiHistory.at(-1)?.bidVolume !== batch.obi.bidVolume ||
-              s.obiHistory.at(-1)?.askVolume !== batch.obi.askVolume)
-              ? [...s.obiHistory, batch.obi].slice(-MAX_OBI_POINTS) : s.obiHistory,
+            currentOBI: sameObi ? previous : next,
+            obiHistory,
             flowBars: batch.flowBars.length
               ? [...s.flowBars, ...batch.flowBars].slice(-MAX_FLOW_BARS)
               : s.flowBars,
@@ -241,7 +252,7 @@ export const createTerminalStore = () => {
         }));
       },
 
-      resetDepthHistory: () => set({ orderBook: null, aggregatedBook: null, obiHistory: [], currentOBI: 0, connections: {} }),
+      resetDepthHistory: () => set({ orderBook: null, aggregatedBook: null, obiHistory: [], currentOBI: null, connections: {} }),
 
       resetMarketData: () => {
         recentTradeBuffer.clear();

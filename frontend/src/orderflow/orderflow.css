@@ -398,9 +398,9 @@ button, select, input { font: inherit; color: inherit; }
 /* Each bounded side keeps its native touch adjacent to the spread. The ask
    scroll origin is the bottom of its unchanged descending rows, not far depth. */
 .orderbook-panel { overflow: hidden; }
-.obi-panel { overflow: auto; overscroll-behavior: contain; }
+.obi-panel { overflow: hidden; }
 .orderbook-panel .panel-body { flex: 1; overflow: auto; }
-.obi-panel .panel-body { overflow: auto; }
+.obi-panel .panel-body { overflow: auto; overscroll-behavior: contain; scroll-padding-block: 4px; }
 .orderbook-panel .ladder { min-height: calc(var(--book-heading-height) + var(--book-spread-height) + 2 * var(--book-row-height)); min-width: min-content; }
 .orderbook-panel .ladder-side { min-height: var(--book-row-height); overflow: auto; overscroll-behavior: contain; }
 .orderbook-panel .ladder-asks { flex-direction: column-reverse; justify-content: flex-start; }
@@ -444,13 +444,25 @@ button, select, input { font: inherit; color: inherit; }
 .imbalance-bid { position: absolute; inset: 0 auto 0 0; background: var(--buy); border-right: 2px solid var(--bg-panel); transition: width 0.25s ease-out; }
 
 /* ─── OBI ─── */
-.obi-gauge { padding: 2px 14px 8px; flex-shrink: 0; }
+.obi-gauge { padding: 4px 8px 6px; flex-shrink: 0; min-width: 0; }
+.obi-scope, .obi-volumes, .obi-unavailable, .obi-caption { color: var(--text-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.obi-caption { margin-top: 4px; }
+.obi-scope { margin-bottom: 2px; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.obi-volumes { margin-bottom: 8px; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.obi-quantity { display: inline-block; max-width: 18ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.obi-exact { margin: -4px 0 8px; color: var(--text-secondary); font: 12px/1.5 var(--font-mono); }
+.obi-exact summary { cursor: pointer; }
+.obi-exact p { overflow-wrap: anywhere; }
+.obi-panel .legend-hint { display: block; margin-top: 2px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.obi-panel .legend-hint summary { min-height: 24px; padding: 3px 2px; cursor: pointer; scroll-margin-block: 4px; }
+.obi-panel .legend-hint p { margin-top: 6px; }
+.obi-panel .legend-hint summary:focus-visible { outline-offset: -2px; }
 .obi-track { position: relative; height: 8px; background: var(--bg-active); border: 1px solid var(--border); }
 .obi-mid { position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--bg-panel); }
 .obi-marker { position: absolute; top: 50%; width: 16px; height: 16px; border: 3px solid var(--bg-panel); border-radius: 50%; transform: translate(-50%, -50%); box-shadow: 0 0 0 1px var(--border); transition: left 0.2s ease-out; }
 .obi-ema { position: absolute; top: -5px; width: 2px; height: 18px; margin-left: -1px; background: var(--text-primary); border-radius: 1px; transition: left 0.35s ease-out; }
 .obi-legend { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; margin-top: 6px; color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; }
-.obi-history { margin: 0 6px 6px; }
+.obi-history { margin: 0 6px 6px; flex: 1 0 72px; min-height: 72px; }
 
 /* ─── Time & sales ─── */
 .tape { display: flex; flex-direction: column; flex: 1; min-height: 0; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
@@ -491,7 +503,7 @@ button, select, input { font: inherit; color: inherit; }
 .tooltip-rows { padding: 0 12px 8px; }
 .tooltip-row { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 1.8; }
 .tooltip-row span { color: var(--text-secondary); }
-.tooltip-row strong { color: var(--text-primary); font-family: var(--font-mono); font-weight: 500; text-align: right; }
+.tooltip-row strong { min-width: 0; overflow-wrap: anywhere; color: var(--text-primary); font-family: var(--font-mono); font-weight: 500; text-align: right; }
 .tooltip-note { color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; line-height: 1.6; }
 .tooltip-gap { height: 6px; }
 .tooltip-explain { padding: 6px 10px; border-top: 1px solid var(--border-muted); color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
@@ -512,7 +524,6 @@ button, select, input { font: inherit; color: inherit; }
   :root { --gap: 8px; }
   .topbar { min-height: 38px; padding-top: 4px; }
   .panel-footer { padding: 4px 8px; }
-  .obi-panel .obi-history { display: none; }
   .obi-panel .obi-gauge { padding-bottom: 12px; }
   .orderbook-panel .ladder { --book-row-height: 20px; --book-spread-height: 20px; }
 }

@@ -134,9 +134,14 @@ export interface VolumeProfile {
 // ----------------------------------------------------------
 export interface OBISnapshot {
   timestamp: number;
-  value: number; // -1 to +1
-  bidVolume: number;
-  askVolume: number;
+  revisionKey: string;
+  value: number; // -1 to +1; numeric plotting projection
+  bidVolume: string; // exact canonical base-unit decimal
+  askVolume: string; // exact canonical base-unit decimal
+  radius: string;
+  midpoint: string;
+  quote: string;
+  members: number;
 }
 
 // ----------------------------------------------------------

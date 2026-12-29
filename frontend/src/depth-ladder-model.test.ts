@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Frame, GroupedLadder, GroupedLevel, Reference } from './api';
-import { compareDepth, decimalPadding, depthChanges, depthFraction, depthMaximum, liveDepthStatus } from './depth-ladder-model.ts';
+import { compareDepth, decimalPadding, depthChanges, depthFraction, depthMaximum, formatDepthImbalance, liveDepthStatus } from './depth-ladder-model.ts';
 
 const row = (side: 'bid' | 'ask', price: string, quantity: string, quote = quantity): GroupedLevel => ({ side, price, base_quantity: quantity, cumulative_base: quantity, quote_notional: quote, cumulative_quote: quote });
 
@@ -15,6 +15,34 @@ test('depth coordinates retain exact tiny decimals and large integer distinction
   assert.equal(depthFraction('0', '4'), 0);
   assert.equal(depthFraction('4', '0'), null);
   assert.equal(depthFraction('1E1001', '4'), null);
+});
+
+test('imbalance labels decide strict display boundaries and half-up ties from exact totals', () => {
+  for (const [bid, ask, magnitude] of [
+    ['1.000000999999', '0.999999000001', '<0.0001%'],
+    ['1.000001', '0.999999', '0.0001%'],
+    ['1.000001000001', '0.999998999999', '0.0001%'],
+    ['1.000001499999', '0.999998500001', '0.0001%'],
+    ['1.0000015', '0.9999985', '0.0002%'],
+    ['1.000001500001', '0.999998499999', '0.0002%'],
+    ['1.1234565', '0.8765435', '12.3457%'],
+    ['1.999999499999', '0.000000500001', '99.9999%'],
+    ['1.9999995', '0.0000005', '≈100.0000%'],
+    ['1.999999500001', '0.000000499999', '≈100.0000%'],
+    ['1e300', '1e-300', '≈100.0000%'],
+    ['1.00000000000000000000000000000000000001', '1', '<0.0001%'],
+    ['4e-300', '3e-300', '14.2857%'],
+    ['10', '0.0000', '100.0000%'],
+  ] as const) {
+    assert.equal(formatDepthImbalance(bid, ask), `+${magnitude}`);
+    assert.equal(formatDepthImbalance(ask, bid), `-${magnitude}`);
+  }
+  assert.equal(formatDepthImbalance('1e-300', '1e-300'), '0.0000%');
+  assert.equal(formatDepthImbalance('1.0000', '1'), '0.0000%');
+  assert.equal(formatDepthImbalance('0', '0'), 'Unavailable');
+  assert.equal(formatDepthImbalance('-2', '1'), 'Unavailable');
+  assert.equal(formatDepthImbalance(null, '1'), 'Unavailable');
+  assert.equal(formatDepthImbalance('1', null), 'Unavailable');
 });
 
 test('shared cap uses both sides without changing or rounding the native denominator', () => {
