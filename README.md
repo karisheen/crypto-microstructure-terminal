@@ -383,7 +383,9 @@ session and replay cursor; feeds may be shared, selections are not. `src/market_
 reads local catalogs with no default acquisition. The [legacy Streamlit client](docs/LEGACY.md)
 uses the same native API.
 
-The [offline display check](docs/CORE_PERFORMANCE.md#authored-quote-context)
+The [offline flow qualification guide](docs/FLOW_QUALIFICATION.md) covers synthetic
+F10 support, persisted replay and host-workload limits. The
+[offline display check](docs/CORE_PERFORMANCE.md#authored-quote-context)
 measures the built terminal against authored inputs. It does not need a live
 feed or a local recording. The separate
 [core reducer comparison](docs/CORE_PERFORMANCE.md#fixed-tick-and-lot-validation)
