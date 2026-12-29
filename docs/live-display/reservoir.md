@@ -18,6 +18,16 @@ This is a **local, historical** study, not the authored synthetic feed, a native
 
 The expressly selected source day is **2026-11-17 UTC**. The playhead spans **04:06:00–04:10:30 UTC inclusive**, initially paused at **04:09:31 UTC** at 4× speed. The 1-minute publisher OHLCV candles run from **00:40:00 through 04:09:00 UTC** (end 04:10:00 exclusive), and a bar appears only once it has closed by the playhead. Missing bars remain missing. Book states are actual **top-20-per-side, once-per-minute** replacements shown with their source block time; between replacements the last sampled state is held, not interpolated or marked fresh. Prints are only the `crossed=true` fill rows in the selected interval, filtered to these markets and shown at their source timestamps (including ties); they are **not** a complete order-event or account tape. Derived spread, depth, flow and liquidity views describe only this bounded subset. Exact source decimals are retained; no funding, index or mark series, wallet/position data, order or trade IDs, quote/event continuity, or intervening L2 changes are included. Do not infer live freshness, causality within tied timestamps, an exchange receipt, or a complete trading history from this study.
 
+**Latest timestamp group** combines all fills at the latest exact source UTC
+timestamp: count, buy/sell base volume and group VWAP, without choosing
+a last side or price from tied rows. Reservoir admits only buy/sell fills;
+unknown-side evidence is handled separately in native Flow Lab, not this header.
+A unique timestamp retains its single-print readout. Execution stepping admits
+the entire tied group together; row order does not establish causality.
+The overview's **observed signed total** is known
+buy minus sell size since the extract start through the playhead, not the
+width-dependent, continuity-qualified CVD run in Flow Lab.
+
 ## Flow Lab
 
 The historical **Flow Lab** replaces the market overview beneath the study's
@@ -38,6 +48,20 @@ verified instrument/base-unit identity and an unambiguous source/clock scope.
 Ineligible observations are withheld, not repaired with another source; inspect
 the warnings and coverage before interpreting missing evidence.
 
+Native exact-print evidence keeps the original receipt reference beside the
+admission/replay frontier used for buckets. Late receipts can share a frontier
+without sharing an original receipt time; grouping follows that frontier, not
+a fabricated delivery order. **Grid continuity segment** in the native inspector
+is the `/visualization` grid's continuity digest, preferentially based on book
+identity; it is not the original event's `/market-data` `source_identity.segment_id`
+or the scoped browser eligibility key. A continuity break can change the grid
+digest without a new original event segment. The visible grid segment does not
+override withheld eligibility or establish raw event provenance.
+Neither receipt nor frontier proves publication or screen availability before
+a decision cutoff. Publication limits, depth sampling and display retention
+are separate from these clocks; this descriptive view supplies no decision-time
+execution or latency qualification.
+
 If native prints remain visible but **CVD & burst classification withheld**
 appears, read its labeled reason and **Source & method**. In particular,
 `trade_history_truncated` means missing trades cannot be located within the
@@ -51,9 +75,11 @@ width inside the frozen snapshot, not the chart Range or its coverage.
 The opening chart window and lab display bounds are different: the footprint
 and timeline retain at most the latest **120 analytical bins**, while Depth map
 separately displays at most the latest **48 eligible, distinct depth samples**
-from the source window. The header's depth count describes source-window
-samples, not just those displayed. Footprint groups prices into at most **96
-[low, high) rows**, coarsening grouping when needed; Depth map draws at most
+from the source window. Its ordered projection view window remains 48 logical
+samples; viewport clipping does not create additional observations.
+The header's depth count describes source-window samples, not just those displayed.
+Footprint groups prices into at most **96 [low, high) rows**, coarsening grouping
+when needed; Depth map draws at most
 **128 native or 96 historical supplied rows per side per sample** and labels
 omissions. Depth totals include all rows in the admitted sample, not only those
 drawn. None of these bounds represents full-market coverage or changes evidence
@@ -72,7 +98,10 @@ unambiguous source segment and available VWAP), then the highest-volume populate
 bucket, then the latest bucket. This is **retrospective selection**, not an
 advance alert. Ranked candidates likewise describe already observed activity;
 later response does not enter classification or ranking. Manual selection stays
-on its interval while retained.
+on its interval while retained. When changing **Flow interval**, its latest
+included instant is the stable reference: select the new bucket containing that
+instant, rather than reranking to a different event. This preserves the time
+being compared, not its volume, CVD anchor or closure status across widths.
 
 ### Walkthrough: BTC, then HYPE
 
@@ -92,8 +121,9 @@ on its interval while retained.
    prints but no new book observation. Changing the price/side in that sample
    keeps the selected flow interval; navigating to a different sample can change
    it. Rebound comparisons describe sampled sizes only, not replenishment events
-   or hidden liquidity. The displayed age is sample-to-selected-cutoff lag, not
-   measured delivery latency or a freshness guarantee.
+   or hidden liquidity. Read **Book receipt age** separately from **Sample lag**,
+   both measured to the selected exclusive cutoff. Reservoir has only source
+   sample UTC, not a receipt clock; its source-sample age is not delivery latency.
 5. **Jump to interval** pauses the historical transport at the selected closed
    interval's last included instant (`end − 1 nanosecond`, mapped to the study's
    millisecond clock). It cannot reveal beyond the current cursor; rewinding removes
@@ -104,6 +134,41 @@ on its interval while retained.
    subtract their price levels or treat the quote currencies as equivalent.
    Compare the questions and evidence quality, not a consolidated tape.
 
+### BTC benchmarks and an ETH reset
+
+At 10 seconds, compare BTC **04:08:10–20 UTC (A)** and **04:08:40–50 UTC (B)**.
+These are alternate summaries of the same bounded source rows, not markouts:
+
+| Measurement | A | B |
+| --- | ---: | ---: |
+| Signed delta, BTC | -4.99182 | -6.11926 |
+| In-bin response, bp | -0.1540 | +0.4438 |
+| Event VWAP, USDT (approximate) | 64,930.14762 | 64,920.11537 |
+| Final group UTC / VWAP, USDT | 04:08:18.021 / 64,930 | 04:08:48.052 / 64,923 |
+| Final group age at interval end | 1.979s | 1.948s |
+| Event VWAP → next VWAP, bp | -0.1976 | +0.4646 |
+| Final group → next VWAP, bp | -0.1748 | +0.0203 |
+
+B's 21 sells at **04:08:40.612** total 6.16114 BTC, about 98.91% of its
+interval's volume. They pull event VWAP toward 64,920; the final group was
+already at 64,923 before classification. Its next interval VWAP is approximately
+64,923.13184. Thus **+0.4646 versus +0.0203 bp** is chiefly a reference-price
+difference, not a post-decision executable return. Both events share the
+04:08:00.021 book sample; neither has a fresh decision-time two-sided quote in
+this extract. No fill availability, costs, passive absorption or P&L follows.
+
+With Reservoir's inclusive millisecond playhead, B closes at **04:08:49.999**.
+Both next-interval comparisons remain unavailable at **04:08:59.998** and can
+appear at **04:08:59.999**, when the next exclusive end reaches 04:09:00.
+
+For ETH at **04:09:49.999 UTC**, select the final closed interval and compare
+5- and 10-second widths at that same included instant. The 5-second CVD is
+**+0.7276 ETH**, labeled **CVD since 04:09:40 UTC · prior bin empty** after the
+empty 04:09:35–40 bucket. The 10-second CVD and extract-start observed signed
+total are **-286.6875 ETH**: the wider bucket includes earlier prints and does
+not have that empty-bin reset. A sign change here is a changed accumulation
+run, not changed underlying fills.
+
 ### Flow Lab definitions
 
 These are bounded summaries of observations, not complete-market estimates:
@@ -112,7 +177,8 @@ These are bounded summaries of observations, not complete-market estimates:
   half-open `[start, end)`, aligned to 5/10/15/30-second multiples of clock zero,
   including empty buckets. The observed window includes its start and excludes
   its end. For Reservoir its exclusive end is the playhead plus 1 millisecond;
-  native snapshots end at the earlier of the grid end and known current time.
+  native snapshots end at the earlier of the requested grid end and known
+  current time, without adding a millisecond.
   A bucket is **closed** only when its whole interval has been temporally
   observed. That does not establish continuous data coverage.
 - **Volume and delta:** for observed base sizes, let `B` be buy volume, `S` sell
@@ -125,11 +191,15 @@ These are bounded summaries of observations, not complete-market estimates:
   balanced known buys and sells can have a genuine delta of zero. With mixed
   known/unknown sides, delta describes only the known-side portion.
 - **VWAP and CVD:** `VWAP = Σ(price × size) / Σ(size)` over admitted prints.
-  CVD accumulates known delta within the selected window, not exchange-wide or
-  session-lifetime flow. CVD requires positive volume, fully known sides and
-  unambiguous continuity. Empty or ambiguous buckets have no CVD value; unknown
-  sides, missing buckets and missing/mixed source segments break accumulation
-  rather than being bridged. Missing evidence is not zero.
+  CVD sums delta within the current eligible run, not exchange-wide flow or the
+  overview's extract-start observed signed total. It requires positive volume,
+  fully known sides and unambiguous continuity. **CVD since** shows the actual
+  accumulation start and reason: extract/window/partial start, display limit,
+  prior bin empty, unknown side, continuity gap, segment change or zero volume.
+  A current empty bucket has unavailable CVD with reason **empty bin**; a later
+  restart says **prior bin empty**. Missing/mixed segments and unknown sides break
+  the run rather than being bridged. Changing bucket width can change emptiness,
+  the run's anchor and even its sign. Missing evidence is not measured zero.
 - **Volume multiple:** `M = V / ((V₋₁ + V₋₂ + V₋₃ + V₋₄) / 4)`.
   The current bucket and all four previous buckets must be closed, have positive
   volume and fully known print sides, and have valid, unambiguous continuity in
@@ -140,7 +210,7 @@ These are bounded summaries of observations, not complete-market estimates:
 - **Burst candidate:** a closed, unambiguous bucket with `M ≥ 2`, at least
   **3 prints**, no unknown-side volume, and
   `max(B, S) / V ≥ 0.70`. Partial or ambiguous intervals are not classified.
-- **Within-bucket response:** group prints by their exact timestamp, retaining
+- **In-bin response:** group prints by their exact timestamp, retaining
   ties. With positive volume, fully known sides, valid unambiguous continuity
   and at least **2 distinct timestamps**,
   `response bp = 10,000 × (VWAP of last timestamp group / VWAP of first timestamp group − 1)`.
@@ -156,21 +226,33 @@ These are bounded summaries of observations, not complete-market estimates:
   than one third of that side's burst volume. It must be closed and unambiguous,
   without crossing a source-segment boundary. This is an **exhaustion candidate
   only**, not a reversal prediction.
-- **After interval:** both the selected bucket and the immediately next bucket
-  must be closed, have positive volume and fully known sides, and have valid
-  unambiguous continuity in the same segment.
-  `after bp = 10,000 × (next bucket VWAP / selected bucket VWAP − 1)`.
-  It is shown separately, never used to select or rank a candidate and never
-  exposed before that later interval is observed. Advancing Reservoir can close
-  a pending bucket or supply later observations; it does not repair unknown
-  sides or gaps in earlier evidence. An unavailable multiple is not necessarily
-  waiting for transport progress, and a missing later response is not zero.
+- **Event VWAP → next VWAP:**
+  `10,000 × (immediately next bucket VWAP / selected bucket VWAP − 1)`.
+- **Final group → next VWAP:**
+  `10,000 × (immediately next bucket VWAP / selected bucket final timestamp-group VWAP − 1)`.
+  Both comparisons require both buckets to be closed, positive-volume, fully
+  attributed and continuous in the same unambiguous segment. Neither appears
+  early, enters selection/ranking, skips an empty next bucket or constitutes
+  a markout. Advancing Reservoir can close a pending interval only within the
+  fixed extract's maximum coverage. A next interval whose exclusive end lies
+  beyond that immutable maximum is **Unavailable**, not pending, even before
+  playback reaches the endpoint. Advancing cannot repair gaps or unknown sides;
+  an unavailable result is not zero.
+- **Final group age:** selected exclusive cutoff minus the final group's
+  timestamp, with its exact time, volume and VWAP retained. For closed events
+  the cutoff is the interval end, not the next interval's end. Reservoir uses
+  source UTC; native grouping and this age use the admission frontier, explicitly
+  distinct from original receipt age. An old final group is not a fresh quote.
 
 Source print prices and sizes and exact quantity totals remain exact in
 inspection. Derived displays have limited precision: inspector/comparison VWAP
-is approximate, truncated to eight significant digits; multiples and responses
-are shown to two decimal places. Thresholds use unrounded arithmetic, not those
-labels: a response displayed as 1.00 bp can exceed the 1 bp stalled cutoff.
+is approximate, truncated to eight significant digits; multiples use two decimal
+places. Response labels use four decimals with an explicit `+` or ASCII `-`;
+nonzero magnitudes below 0.0001 bp display `+<0.0001 bp` or `-<0.0001 bp`, while
+zero is unsigned `0.0000 bp` and missing evidence is **Unavailable**. Thresholds
+use unrounded arithmetic: even `+1.0000 bp` can exceed the 1 bp stalled cutoff.
+Ages use exact timestamp differences before formatting (for example `4.100s`,
+or `<0.001s` for a positive submillisecond age); exact evidence remains available.
 Compact plot labels are not authoritative.
 
 ### Depth evidence: bins, samples and rebound eligibility
@@ -182,6 +264,51 @@ is a **same-bin, same-side displayed decrease → rebound**, not a same-price ev
 Different underlying prices can contribute to that bin at each observation.
 Reservoir instead compares the **same exact price and side** in sparse,
 once-per-minute top-20 snapshots; it supplies no intervening depth history.
+
+**Grid imbalance** is `100 × (bid base − ask base) / (bid base + ask base)`
+over the supplied native grid cells, not the whole book. Inspect the exact
+**[low, high)** bounds, missing cells, partial coverage and whether either best
+quote lies outside them. Reopening from a differently ranged chart can change
+its sign on the same book; panning an already frozen lab does not change inputs.
+**Top-20 imbalance** is the corresponding ratio over Reservoir's admitted
+top-20-per-side sample, not a symmetric price band.
+
+**±1 bp imbalance** is independently covered evidence around the exact two-sided
+midpoint `m`: sum base sizes at exact prices in **[m × 0.9999, m × 1.0001]**,
+including both endpoints, then apply that same ratio. Both sides must reach
+their outer boundary. Native sums are evaluated before display-grid clipping or
+coarsening; they are not reconstructed from pixels or supplied cells. Reservoir
+uses its exact sampled rows and the same coverage requirement, without extending
+beyond top-20. Uncovered edges, ineligible/legacy missing evidence or a native
+work-limit rejection remain unavailable; a zero denominator is not a ratio.
+Neither this fixed band nor the grid establishes full depth or continuity.
+
+The separate terminal **common adaptive display OBI** uses the entire expected
+eligible same-quote cohort with verified common base units. Its midpoint is the
+pooled best-bid/ask midpoint; its symmetric radius is the shortest retained
+distance to an outer edge across **both sides of every member**. Every member
+must cover the band and have both best quotes inside it. Sums include endpoints
+and use each member's retained exact rows, not the merged ladder's 100-row cap.
+Missing/ambiguous members, absent sides or a crossed/locked pooled book withhold
+OBI with a reason, not a zero. Inspect exact base-depth sums, radius, midpoint,
+quote and member count; the plotted ratio is a floating-point projection.
+Exact ±100% means actual one-sided depth. A two-sided ratio that would round or
+saturate to an endpoint is labeled as bounded inside it, not exactly ±100%.
+History and EMA α=0.15 count one observation per changed ordered set of native
+member book revisions/receipts, even when plotted values are unchanged.
+Repeated polls and heartbeats do not add observations; this is not a count of
+every exchange event or a synchronized member snapshot. History joins only
+contiguous supported observations; unavailability, ownership, epoch, metadata
+or rewind boundaries break it, not trade-only gaps or settings.
+This adaptive measure is neither the fixed ±1 bp ratio, OFI nor executable
+liquidity.
+
+For native samples, **Book receipt age** is cutoff minus original book receipt;
+**Sample lag** is cutoff minus sampling frontier. A book received at 6.000s,
+sampled at 10.000s and inspected at 10.100s has **4.100s** receipt age but
+**0.100s** sample lag. Reservoir has only source sample UTC: any matching
+sample ages are not independent receipt evidence. Missing or incomparable
+clocks stay unavailable; neither age guarantees persistence or publication.
 
 A rebound requires three consecutive retained comparable samples in the same
 nonempty segment, with strictly increasing sample and observation times and the
@@ -212,24 +339,41 @@ quote, not from Reservoir: this study has no mark, oracle, funding or OI series.
 It uses already supplied context without new requests. Mark/oracle premium is
 `10,000 × (mark / oracle − 1)` bp; a separate mark/index premium uses the same
 formula only when an index is actually supplied. Neither is spot basis.
-Funding shows its raw rate and `rate × 10,000` bp with the supplied interval and
-payment semantics. OI is in base units; 24-hour notional retains its native quote
-denomination, not base volume.
+Funding shows the supplied raw fraction and `raw fraction × 10,000` bp.
+This quote-monitor lane supplies no rate interval: it remains **unknown**.
+Hyperliquid's documented hourly payment frequency does not establish the raw
+rate's interval, an eight-hour formula period or a realized payment. No rescaling,
+annualization, payment countdown or oracle-as-index substitute is invented.
+OI is in base units; 24-hour notional retains its native quote denomination,
+not base volume.
 
-An explicit, in-memory pin compares same-session observations only when their
-actual timestamps are distinct and the context remains qualified. Inspect OI
-change and premium/funding change alongside each field's clock and age. Stale
-or missing fields are unavailable, not zero or a substitute source.
-Market, metadata, epoch or reset boundaries invalidate the comparison. Repricing
-unchanged base OI is not new positioning; these observations identify neither
-long/short ownership nor realized funding settlement.
+An explicit, in-memory pin compares qualified observations only within the same
+scope and monitor lifetime. Both must supply the same opaque monitor clock ID
+and distinct, increasing monotonic receipt timestamps. Elapsed time is their
+monotonic difference, never a receive-wall fallback; wall times remain labeled
+evidence and clock corrections cannot lengthen the elapsed comparison. Missing,
+equal, backward or incomparable clock evidence withholds comparison. Inspect OI
+change and premium/funding change alongside each field's clock and age. Funding
+change is `10,000 × (current raw fraction − pinned raw fraction)` bp when both
+fractions are supplied and the comparison is otherwise eligible. It is not a
+verified same-period rate change: both rate intervals remain unknown, and
+documented hourly payment frequency does not qualify them.
+Stale or missing fields are unavailable, not zero or a substitute source.
+Market, metadata, epoch, monitor replacement or reset boundaries invalidate
+the comparison.
+Repricing unchanged base OI is not new positioning; these observations identify
+neither long/short ownership nor realized funding settlement.
 
 In an **ordinary offline replay**, open **Event Docket**, explicitly read an
 admitted delivery window and select an event row. Pin admitted rows to compare
 two exact envelopes, including delivery, clocks, provenance, native units and
 partial/unknown coverage. Pins are bounded, in memory and scoped to the admitted
 owner, generation, clock and metadata; rewind or loss of admission can invalidate
-them. Filters and windows do not authorize broader history reads. Staging a
+them. A native **rejection** is explicitly a continuity boundary: inspect its
+reason/detail warning on both the selected row and its pin, just as for other
+gap/reset boundaries. An ordinary acknowledgement is not such evidence; a
+native rejection is distinct from an HTTP generation rejection. Filters and
+windows do not authorize broader history reads. Staging a
 bookmarked delivery only fills the existing seek intent: press **Seek** separately
 to reconstruct. It is not an implicit seek or new read. Docket delivery pins and
 Flow Lab interval bookmarks are separate; Reservoir does not invent deliveries.

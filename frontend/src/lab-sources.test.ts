@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Instrument, PlotTrade, Reference, Source, VisualColumn, VisualGrid } from './api.ts';
 import type { StudyMarket } from './history/study-model.ts';
-import { STUDY_START_MS, studyAt } from './history/study-model.ts';
+import { STUDY_END_MS, STUDY_START_MS, studyAt } from './history/study-model.ts';
 import { nativeSeries, studySeries } from './lab/sources.ts';
 import { analyze } from './lab/model.ts';
 
@@ -77,8 +77,12 @@ function market(): StudyMarket {
 test('Reservoir uses the crossed prefix, exact decimals, UTC ns and the exclusive millisecond cursor fence', () => {
   const series = studySeries(studyAt(market(), STUDY_START_MS + 100));
   assert.equal(series.basis, 'utc');
+  assert.equal(series.base, 'BTC');
+  assert.ok(series.prints.every(print => print.asof === undefined));
+  assert.match(series.warnings.join(' '), /not receipt, publication or settlement clocks/);
   assert.equal(series.start, BigInt(STUDY_START_MS) * 1_000_000n);
   assert.equal(series.end, BigInt(STUDY_START_MS + 101) * 1_000_000n);
+  assert.equal(series.coverageEnd, BigInt(STUDY_END_MS + 1) * 1_000_000n);
   assert.deepEqual(series.prints.map(print => [print.t, print.price, print.size, print.side]), [
     [BigInt(STUDY_START_MS + 100) * 1_000_000n, '100.000000000000000001', '9007199254740993.000000000000000001', 'buy'],
     [BigInt(STUDY_START_MS + 100) * 1_000_000n, '101', '0.000000000000000002', 'sell'],
@@ -108,9 +112,33 @@ test('Reservoir future suffix changes cannot affect results, keys or warnings be
   assert.deepEqual(studySeries(studyAt(original, STUDY_START_MS + 100)), studySeries(studyAt(changed, STUDY_START_MS + 100)));
 });
 
+test('Reservoir coverage ends at the fixed inclusive study limit even when the retained prefix ends early', () => {
+  const value = market();
+  const initial = studySeries(studyAt(value, STUDY_START_MS));
+  const terminal = studySeries(studyAt(value, STUDY_END_MS));
+  const coverageEnd = BigInt(STUDY_END_MS + 1) * 1_000_000n;
+  assert.equal(initial.end, BigInt(STUDY_START_MS + 1) * 1_000_000n);
+  assert.equal(initial.coverageEnd, coverageEnd);
+  assert.deepEqual(initial.prints, []);
+  assert.equal(terminal.end, coverageEnd);
+  assert.equal(terminal.coverageEnd, coverageEnd);
+  assert.deepEqual(terminal.prints.map(print => print.t), value.trades.map(trade => BigInt(trade[0]) * 1_000_000n));
+  assert.ok(terminal.prints.at(-1)!.t < coverageEnd - 1_000_000n);
+
+  const withTerminalTrade: StudyMarket = { ...value, trades: [...value.trades, [STUDY_END_MS, 'buy', '103', '1']] };
+  const before = studySeries(studyAt(withTerminalTrade, STUDY_END_MS - 1));
+  assert.equal(before.coverageEnd, coverageEnd);
+  assert.deepEqual(before.prints, terminal.prints);
+  const complete = studySeries(studyAt(withTerminalTrade, STUDY_END_MS));
+  assert.equal(complete.prints.at(-1)!.t, BigInt(STUDY_END_MS) * 1_000_000n);
+  assert.equal(complete.prints.length, terminal.prints.length + 1);
+});
+
 test('native lower-edge cells preserve exact base amounts, measured zeros and observation references', () => {
   const series = adapt(grid());
   assert.equal(series.basis, 'mono');
+  assert.equal(series.base, 'BTC');
+  assert.equal(series.symbol, 'BTC-PERP');
   assert.equal(series.start, origin);
   assert.equal(series.end, origin + 100n);
   assert.equal(series.step, '0.00000001');
@@ -121,7 +149,13 @@ test('native lower-edge cells preserve exact base amounts, measured zeros and ob
     ['9007199254740993.00000001', '2'], ['9007199254740993.00000002', '9007199254740993.000000000000000001'],
   ]);
   assert.equal(series.books[0]!.segment, series.books[1]!.segment);
+  assert.deepEqual(series.books[0]!.grid, {
+    low: '9007199254740993.00000001', high: '9007199254740993.00000003',
+    bestBid: null, bestAsk: null, partial: true,
+  });
   assert.equal(series.prints[0]!.size, '0.000000000000000001');
+  assert.equal(series.prints[0]!.gridSegment, 'segment-a');
+  assert.notEqual(series.prints[0]!.segment, '');
   assert.match(series.warnings.join(' '), /Partial native depth.*unknown, not zero/);
 });
 
@@ -165,7 +199,7 @@ test('healthy native depth and fully supported flow retain CVD, baseline and cla
   }
 });
 
-test('later session evidence cannot invalidate an earlier matching raw boundary without a book', () => {
+test('later session evidence cannot invalidate an earlier matching grid boundary without a book', () => {
   const value = flowGrid();
   const columns = value.columns.map((sample, index) => index === 4 ? {
     ...sample, asof: null, eligible: false, reasons: ['no_validated_book'],
@@ -192,6 +226,7 @@ test('initial partial history preserves early prints but cannot seed a fully obs
   assert.equal(bins[0]!.volume, '1');
   assert.equal(bins[0]!.closed, false);
   assert.equal(series.observedStart, BigInt(ns(flowOffset + second)));
+  assert.ok(series.prints.every(print => print.gridSegment === 'segment-a'));
   assert.equal(bins[0]!.cvd, null);
   assert.equal(bins[1]!.cvd, '1');
   assert.equal(bins[4]!.multiple, null);
@@ -266,8 +301,8 @@ test('unlocated native flow faults withhold analysis without deleting valid obse
     'instrument_mismatch', 'data_access_blocked',
   ]) {
     const series = adapt({ ...value, complete_window: false, reasons: [reason] });
-    assert.deepEqual(series.prints.map(({ t, price, size, side }) => ({ t, price, size, side })),
-      expected.prints.map(({ t, price, size, side }) => ({ t, price, size, side })), reason);
+    assert.deepEqual(series.prints.map(({ t, price, size, side, gridSegment }) => ({ t, price, size, side, gridSegment })),
+      expected.prints.map(({ t, price, size, side, gridSegment }) => ({ t, price, size, side, gridSegment })), reason);
     assert.deepEqual(series.books, expected.books, reason);
     for (const bin of analyze(series, 10)) {
       assert.equal(bin.cvd, null, reason);
@@ -279,6 +314,31 @@ test('unlocated native flow faults withhold analysis without deleting valid obse
       assert.equal(bin.fading, false, reason);
     }
   }
+});
+
+test('native truncated history keeps grid continuity segments without restoring scoped flow', () => {
+  const value = grid({ now_ns: ns(30), complete_window: false, truncated: true,
+    reasons: ['trade_history_truncated'],
+    trades: [trade(11, { segment_id: 'segment-a' }),
+      trade(21, { segment_id: 'segment-b' }),
+      trade(29, { segment_id: 'segment-a' }),
+      trade(30, { segment_id: 'future-segment' }),
+      trade(12, { id: 'history', is_subscription_history: true, segment_id: 'history-segment' }),
+      trade(13, { id: 'unvalued', base_quantity: null, segment_id: 'unvalued-segment' }),
+      trade(14, { id: 'unscoped', segment_id: '' }),
+      trade(15, { id: 'wrong-clock', asof: reference(15, { clock_id: 'other-clock' }),
+        segment_id: 'wrong-clock-segment' })] });
+  const series = adapt(value);
+  assert.deepEqual(series.prints.map(print => [print.t, print.gridSegment, print.segment]), [
+    [origin + 11n, 'segment-a', ''],
+    [origin + 21n, 'segment-b', ''],
+    [origin + 29n, 'segment-a', ''],
+  ]);
+  assert.ok(analyze(series, 10).every(bin => bin.cvd === null && bin.multiple === null && !bin.burst));
+  const healthy = adapt({ ...value, reasons: [], truncated: false, trades: value.trades.slice(0, 4) });
+  assert.deepEqual(healthy.prints.map(print => print.gridSegment), ['segment-a', 'segment-b', 'segment-a']);
+  assert.ok(healthy.prints.every(print => print.segment !== '' && print.segment !== print.gridSegment));
+  assert.deepEqual(adapt({ ...value, trades: value.trades.filter(print => print.time_ns !== ns(30)) }), series);
 });
 
 test('located unknown quantities and empty native loss buckets invalidate the enclosing flow bin only', () => {
@@ -401,7 +461,9 @@ test('unknown base and subscription history do not enter totals; unknown side is
     [origin + 11n, '0.000000000000000001', 'buy'], [origin + 21n, '0.000000000000000001', 'unknown'],
   ]);
   assert.equal(series.prints[0]!.segment, '');
+  assert.equal(series.prints[0]!.gridSegment, 'segment-a');
   assert.notEqual(series.prints[1]!.segment, '');
+  assert.equal(series.prints[1]!.gridSegment, 'segment-a');
   assert.match(series.warnings.join(' '), /Unknown base quantity excluded/);
   assert.match(series.warnings.join(' '), /Subscription-history prints excluded/);
 });
@@ -412,6 +474,7 @@ test('native held references are deduplicated and never support a rebound across
     column(30, { eligible: false, reasons: ['capture_gap'] }), column(40, { asof: held }), column(50)] }));
   assert.deepEqual(series.books.map(book => book.t), [origin + 10n, origin + 50n]);
   assert.notEqual(series.books[0]!.segment, series.books[1]!.segment);
+  assert.ok(series.depthFences!.some(fence => fence.t === origin + 30n && /capture_gap/.test(fence.reason)));
   assert.match(series.warnings.join(' '), /capture_gap/);
 });
 
@@ -467,4 +530,109 @@ test('native duplicate prints remain one observation; tie order is not represent
   const series = adapt(grid({ trades: [trade(21), first, first, trade(11, { id: 'second-tie', taker_side: 'sell' })] }));
   assert.deepEqual(series.prints.map(print => [print.t, print.side]), [[origin + 11n, 'buy'], [origin + 11n, 'sell'], [origin + 21n, 'buy']]);
   assert.match(series.warnings.join(' '), /not UTC or venue event order/);
+});
+
+test('native frozen width-three grids retain full off-touch bounds and pre-grid band evidence', () => {
+  const band = { bid_base: '0.000000000000000001', ask_base: '9007199254740993.000000000000000001' };
+  for (const low of [66, 27, 99]) {
+    const prices = Array.from({ length: 24 }, (_, row) => String(low + row * 3));
+    const cells: VisualColumn['cells'] = prices.map(price => {
+      const lower = Number(price);
+      return [lower <= 98 && 98 < lower + 3 ? '1' : '0', lower <= 100 && 100 < lower + 3 ? '1' : '0'];
+    });
+    const value = grid({ rows: 24, price_min: String(low), price_step: '3', prices,
+      columns: [column(10, { cells, best_bid: '98', best_ask: '100', depth_1bp: band })] });
+    const book = adapt(value).books[0]!;
+    assert.deepEqual(book.grid, { low: String(low), high: String(low + 72), bestBid: '98', bestAsk: '100', partial: false });
+    assert.equal(book.band, band);
+    assert.equal(book.bids.filter(([, size]) => size === '1').length, low === 99 ? 0 : 1);
+    assert.equal(book.asks.filter(([, size]) => size === '1').length, low === 27 ? 0 : 1);
+    assert.equal(book.bids.length, 24);
+    assert.equal(book.asks.length, 24);
+
+    const missing = adapt({ ...value, columns: [column(10, {
+      cells: [[null, '0'], ...cells.slice(1, -1)], best_bid: '98', best_ask: '100',
+      reasons: ['partial_depth_coverage'], depth_1bp: 'uncovered',
+    })] }).books[0]!;
+    assert.deepEqual(missing.grid, { ...book.grid, partial: true });
+    assert.equal(missing.band, 'uncovered');
+    assert.equal(missing.bids.length, 22);
+    assert.equal(missing.asks.length, 23);
+    assert.equal(missing.asks[0]![1], '0');
+    assert.ok(!missing.bids.some(([price]) => price === prices[0]));
+
+    const missingPrices = adapt({ ...value, prices: prices.slice(0, -2) }).books[0]!;
+    assert.deepEqual(missingPrices.grid, { ...book.grid, partial: true });
+    assert.equal(missingPrices.bids.length, 22);
+    assert.equal(missingPrices.asks.length, 22);
+  }
+});
+
+test('native equal-frontier prints retain distinct original receipts without changing admission grouping', () => {
+  const first = reference(flowOffset + second, { exchange_event_wall_ns: '1799999999999999999' });
+  const secondRef = reference(flowOffset + 2 * second, { receive_wall_ns: '1800000060000000000' });
+  const boundary = flowOffset + 3 * second;
+  const value = flowGrid({ trades: [
+    trade(boundary, { id: 'late-buy', asof: first, price: '100', base_quantity: '2' }),
+    trade(boundary, { id: 'late-sell', asof: secondRef, price: '103', base_quantity: '1', taker_side: 'sell' }),
+    trade(flowOffset + 60 * second, { asof: reference(flowOffset + 4 * second) }),
+  ] });
+  const series = adapt(value);
+  assert.deepEqual(series.prints.map(print => print.t), [BigInt(ns(boundary)), BigInt(ns(boundary))]);
+  assert.equal(series.prints[0]!.asof, first);
+  assert.equal(series.prints[1]!.asof, secondRef);
+  assert.equal(analyze(series, 10)[0]!.vwap, '101');
+  assert.equal(analyze(series, 10)[0]!.response, null);
+  assert.deepEqual(analyze(adapt({ ...value, trades: [...value.trades].reverse() }), 10).map(bin =>
+    [bin.vwap, bin.response, bin.delta, bin.cvd]), analyze(series, 10).map(bin => [bin.vwap, bin.response, bin.delta, bin.cvd]));
+  assert.deepEqual(adapt({ ...value, published_mono_ns: ns(999) }), series);
+  assert.match(series.warnings.join(' '), /not historical event publication or settlement/);
+});
+
+test('native withheld and expired depth boundaries survive without books, independently of flow', () => {
+  const value = flowGrid();
+  const bad = value.columns.map((sample, index) => {
+    if (index === 1) return { ...sample, eligible: false, asof: null, reasons: ['no_validated_book'] };
+    if (index === 2) return { ...sample, end_ns: sample.time_ns };
+    if (index === 3) return { ...sample, cells: [[null, null], [null, null]] as VisualColumn['cells'] };
+    if (index === 4) return { ...sample, asof: value.columns[0]!.asof };
+    return sample;
+  });
+  const series = adapt({ ...value, columns: bad });
+  assert.deepEqual(series.books.map(book => book.t), [BigInt(value.columns[0]!.time_ns), BigInt(value.columns[5]!.time_ns)]);
+  assert.deepEqual(series.depthFences!.map(fence => fence.t), [10, 20, 30].map(t => BigInt(ns(flowOffset + t * second))));
+  assert.match(series.depthFences![0]!.reason, /no_validated_book/);
+  assert.match(series.depthFences![1]!.reason, /Invalid native sample interval/);
+  assert.match(series.depthFences![2]!.reason, /no known price-side cells/);
+  assert.deepEqual(series.flowGaps, []);
+  assert.deepEqual(analyze(series, 10), analyze(adapt(value), 10));
+
+  const gap = adapt({ ...value, columns: [value.columns[0]!, value.columns[3]!] });
+  assert.deepEqual(gap.depthFences!.map(fence => fence.t), [10, 40].map(t => BigInt(ns(flowOffset + t * second))));
+  assert.ok(gap.depthFences!.every(fence => /interval expired/.test(fence.reason)));
+  assert.deepEqual(analyze(gap, 10), analyze(adapt(value), 10));
+
+  const retained = adapt({ ...value, retained_start_ns: ns(flowOffset + 20 * second) });
+  assert.deepEqual(retained.depthFences!.map(fence => fence.t), [0, 10].map(t => BigInt(ns(flowOffset + t * second))));
+  assert.ok(retained.depthFences!.every(fence => /retained history/.test(fence.reason)));
+  assert.deepEqual(analyze(retained, 10), analyze(adapt(value), 10));
+});
+
+test('native depth fences exclude future boundaries and never restore a held pre-fence reference', () => {
+  const held = reference(9);
+  const value = grid({ columns: [column(10, { asof: held }),
+    column(20, { asof: null, eligible: false, reasons: ['stale_book'] }), column(30, { asof: held }),
+    column(40, { asof: null, eligible: false, reasons: ['future-only-fault'] })], now_ns: ns(40) });
+  const series = adapt(value);
+  assert.deepEqual(series.books.map(book => book.t), [origin + 10n]);
+  assert.deepEqual(series.depthFences, [{ t: origin + 20n, reason: 'Unqualified native depth sample excluded: stale_book' }]);
+  assert.deepEqual(adapt({ ...value, columns: value.columns.slice(0, -1) }), series);
+  assert.deepEqual(adapt({ ...value, end_ns: ns(20) }).depthFences, []);
+  assert.deepEqual(adapt({ ...value, now_ns: ns(20) }).depthFences, []);
+  assert.equal(series.prints.length, 2);
+  assert.deepEqual(series.flowGaps, []);
+  const unknownHeld = adapt({ ...value, columns: [column(10, { asof: held }),
+    column(20, { asof: held, cells: [[null, null], [null, null]] }), column(30, { asof: held })] });
+  assert.deepEqual(unknownHeld.books.map(book => book.t), [origin + 10n]);
+  assert.deepEqual(unknownHeld.depthFences, [{ t: origin + 20n, reason: 'Native depth sample has no known price-side cells' }]);
 });

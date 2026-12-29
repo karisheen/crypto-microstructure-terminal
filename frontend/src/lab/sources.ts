@@ -1,5 +1,6 @@
 import type { Instrument, Reference, Source, VisualColumn, VisualGrid } from '../api';
-import { STUDY_REVISION, STUDY_START_MS } from '../history/study-model';
+import { addExact } from '../history/flow-bins';
+import { STUDY_END_MS, STUDY_REVISION, STUDY_START_MS } from '../history/study-model';
 import type { StudyView } from '../history/study-model';
 import type { Depth, Print, Series } from './model';
 
@@ -27,6 +28,7 @@ export function studySeries(view: StudyView): Series {
   const key = identity('reservoir', STUDY_REVISION, view.market.symbol, view.market.quote);
   const start = BigInt(STUDY_START_MS) * MS;
   const end = (BigInt(view.atMs) + 1n) * MS;
+  const coverageEnd = (BigInt(STUDY_END_MS) + 1n) * MS;
   const prints: Print[] = [];
   for (const [at, side, price, size] of view.trades) {
     const t = BigInt(at) * MS;
@@ -43,12 +45,13 @@ export function studySeries(view: StudyView): Series {
     books.push({ t, observed: t, segment: key, ref: identity(key, String(at), block),
       bids: bids.map(([price, size]) => [price, size] as const), asks: asks.map(([price, size]) => [price, size] as const) });
   }
-  return { key, symbol: view.market.symbol, quote: view.market.quote,
+  return { key, symbol: view.market.symbol, base: view.market.symbol, quote: view.market.quote,
     source: `Hydromancer B.V. · Hydromancer Reservoir (reservoir.hydromancer.xyz) · CC BY 4.0 · HF revision ${STUDY_REVISION}`,
-    basis: 'utc', start, end, prints, books, step: null,
+    basis: 'utc', start, end, coverageEnd, prints, books, step: null,
     warnings: ['Historical extract, not live. Modified: selected perp / UTC window, crossed fills and top-20 L2 snapshots.',
-      'Sparse published depth snapshots only; no interpolation or held-book persistence between observations.',
-      'Observed base quantities, not complete-market coverage or venue event order. No account, funding, index or mark data.'] };
+      'Sparse source-timestamped depth snapshots only; no interpolation or held-book persistence between observations.',
+      'Source UTC timestamps are not receipt, publication or settlement clocks; no such clocks are supplied by this extract.',
+      'Base ticker identifies the supplied historical asset, not settlement. Observed base quantities, not complete-market coverage or venue event order. No account, funding, index or mark data.'] };
 }
 
 function referenceReason(ref: Reference | null, clock: string, time: bigint): string | null {
@@ -60,7 +63,9 @@ function referenceReason(ref: Reference | null, clock: string, time: bigint): st
 
 function depthReason(column: VisualColumn, clock: string, time: bigint): string | null {
   if (!column.segment_id) return 'Native continuity segment unavailable';
-  if (!column.eligible || column.reasons.some(reason => reason !== 'partial_depth_coverage')) return 'Unqualified native depth sample excluded';
+  if (!column.eligible || column.reasons.some(reason => reason !== 'partial_depth_coverage')) {
+    return `Unqualified native depth sample excluded${column.reasons.length ? `: ${column.reasons.join(', ')}` : ''}`;
+  }
   if (BigInt(column.end_ns) <= time) return 'Invalid native sample interval excluded';
   return referenceReason(column.asof, clock, time);
 }
@@ -78,8 +83,10 @@ export function nativeSeries(view: VisualGrid, instrument: Instrument, source: S
   const start = requestedStart < horizon ? requestedStart : horizon;
   const end = horizon;
   const warnings = new Set<string>([
-    'Frozen presented native grid; source continues independently. Times are receive-monotonic ns, not UTC or venue event order.',
-    'Observed base quantities only. Eligibility does not establish continuous or complete-market coverage.',
+    'Frozen presented native grid; source continues independently. Times are admission-frontier receive-monotonic ns, not UTC or venue event order.',
+    'Original print receive references are retained separately; equal admission frontiers do not imply equal receipts.',
+    'Grid published_mono_ns identifies this presentation, not historical event publication or settlement; decision-time publication is unavailable.',
+    'Base ticker comes from verified instrument metadata, not its native symbol or settlement asset. Observed base quantities only; eligibility does not establish continuous or complete-market coverage.',
     'Depth is sampled at observed grid boundaries; receive references are exact observation times. No interpolation or persistence between samples.',
     `Depth prices are lower edges of native ${view.price_step}-wide bins; absent rows remain unknown, never zero.`,
   ]);
@@ -90,10 +97,12 @@ export function nativeSeries(view: VisualGrid, instrument: Instrument, source: S
   const prints: Print[] = [], books: Depth[] = [];
   const flowGaps: (readonly [bigint, bigint])[] = [];
   const flowSegments: { t: bigint; segment: string }[] = [];
+  const depthFences: { t: bigint; reason: string }[] = [];
   let observedStart = start;
-  const result = (): Series => ({ key, symbol: instrument.native_symbol, quote: instrument.quote.ticker,
+  const result = (): Series => ({ key, symbol: instrument.native_symbol,
+    base: instrument.metadata_status === 'verified' ? instrument.base.ticker : undefined, quote: instrument.quote.ticker,
     source: `${source.label} · ${source.mode}${source.synthetic ? ' · synthetic' : ''}`, basis: 'mono', start, end,
-    prints, books, observedStart, flowGaps, flowSegments, warnings: [...warnings], step: view.price_step });
+    prints, books, observedStart, flowGaps, flowSegments, depthFences, warnings: [...warnings], step: view.price_step });
   if (instrument.instrument_id !== view.instrument_id || instrument.metadata_status !== 'verified'
     || !instrument.base.asset_id || view.quantity_unit !== instrument.base.asset_id) {
     warnings.add('Exact verified instrument / base-quantity identity unavailable; native observations withheld.');
@@ -108,8 +117,14 @@ export function nativeSeries(view: VisualGrid, instrument: Instrument, source: S
 
   const columns = view.columns.filter(column => {
     const t = BigInt(column.time_ns);
-    return t >= start && t >= retained && t < end;
+    return t >= start && t < end;
   }).map(column => ({ column, t: BigInt(column.time_ns) })).sort(order);
+  // Frozen geometry comes from the supplied grid, never the nonempty cells.
+  // Missing trailing prices still occupy their declared bins.
+  const low = view.price_min;
+  const lastPrice = Math.min(view.prices.length, view.rows) - 1;
+  let high = lastPrice >= 0 ? view.prices[lastPrice]! : low;
+  for (let row = Math.max(0, lastPrice); row < view.rows; row++) high = addExact(high, view.price_step);
   const bucket = BigInt(view.bucket_ns);
   const bucketAt = (t: bigint) => bucket > 0n ? t / bucket : t;
   const ambiguous = new Set<bigint>();
@@ -122,8 +137,14 @@ export function nativeSeries(view: VisualGrid, instrument: Instrument, source: S
     // Raw boundaries survive missing books; never invent or borrow a reference.
     // Analysis compares these independently from scoped prints and depth runs.
     if (column.segment_id) flowSegments.push({ t, segment: column.segment_id });
-    const reason = depthReason(column, view.clock_id, t);
+    if (previous && BigInt(previous.column.end_ns) < t) {
+      depthFences.push({ t: BigInt(previous.column.end_ns), reason: 'Native depth sample interval expired; next boundary unavailable' });
+    }
+    const reason = t < retained ? 'Native depth boundary expired from retained history' : depthReason(column, view.clock_id, t)
+      ?? (column.cells.some((cell, row) => row < view.rows && view.prices[row] !== undefined
+        && (cell[0] !== null || cell[1] !== null)) ? null : 'Native depth sample has no known price-side cells');
     if (reason) {
+      depthFences.push({ t, reason });
       warnings.add(reason);
       for (const detail of column.reasons) warnings.add(`Native depth: ${detail}`);
       previous = null;
@@ -143,7 +164,8 @@ export function nativeSeries(view: VisualGrid, instrument: Instrument, source: S
     // A held book is one observation, even across many sampling boundaries or a reset.
     if (seenBooks.has(reference)) continue;
     const bids: (readonly [string, string])[] = [], asks: (readonly [string, string])[] = [];
-    let partial = column.cells.length !== view.rows || view.prices.length !== view.rows;
+    let partial = column.cells.length !== view.rows || view.prices.length !== view.rows
+      || column.reasons.includes('partial_depth_coverage');
     for (let row = 0; row < view.rows; row++) {
       const price = view.prices[row], cell = column.cells[row];
       if (price === undefined || !cell) { partial = true; continue; }
@@ -152,10 +174,15 @@ export function nativeSeries(view: VisualGrid, instrument: Instrument, source: S
       if (cell[1] === null) partial = true;
       else asks.push([price, cell[1]]);
     }
-    if (partial || column.reasons.includes('partial_depth_coverage')) warnings.add('Partial native depth rows / coverage; absent prices and sides are unknown, not zero.');
-    if (!bids.length && !asks.length) { previous = null; priorObserved = null; continue; }
+    if (partial) warnings.add('Partial native depth rows / coverage; absent prices and sides are unknown, not zero.');
     seenBooks.add(reference);
-    books.push({ t, observed, segment: run, bids, asks, ref: reference });
+    books.push({ t, observed, segment: run, bids, asks, ref: reference,
+      grid: { low, high, bestBid: column.best_bid, bestAsk: column.best_ask, partial }, band: column.depth_1bp });
+  }
+  // No extrapolation through a missing suffix. At most two fences per supplied
+  // column, plus this final expiry; no fabricated future sampling boundaries.
+  if (previous && BigInt(previous.column.end_ns) < end) {
+    depthFences.push({ t: BigInt(previous.column.end_ns), reason: 'Native depth sample interval expired; next boundary unavailable' });
   }
 
   const seenTrades = new Set<string>();
@@ -181,8 +208,9 @@ export function nativeSeries(view: VisualGrid, instrument: Instrument, source: S
     if (seenTrades.has(reference)) continue;
     seenTrades.add(reference);
     flowSegments.push({ t, segment: trade.segment_id });
-    prints.push({ t, price: trade.price, size: trade.base_quantity,
-      side: trade.taker_side === 'buy' || trade.taker_side === 'sell' ? trade.taker_side : 'unknown', segment });
+    prints.push({ t, price: trade.price, size: trade.base_quantity, asof: trade.asof,
+      side: trade.taker_side === 'buy' || trade.taker_side === 'sell' ? trade.taker_side : 'unknown',
+      segment, gridSegment: trade.segment_id });
   }
   for (const { column, t } of columns) {
     if (column.candle && !column.candle.eligible) {

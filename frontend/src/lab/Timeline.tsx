@@ -1,8 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import { formatQty, timeLabel } from './model';
-import type { Bin, PlotProps } from './model';
-import './timeline.css';
+import { elapsedLabel, formatQty, formatResponse, timeLabel } from './model';
+import type { Bin, PlotProps, Series } from './model';
 
 const HEIGHT = 120;
 const LEFT = 108;
@@ -43,10 +42,24 @@ function quantities(bin: Bin) {
   };
 }
 
+function cvdContext(series: Series, bin: Bin): string {
+  const reason = bin.cvdReason?.replaceAll('_', ' ');
+  if (bin.cvdStart === null || bin.cvd === null) return `CVD unavailable${reason ? ` · ${reason}` : ''}`;
+  return `CVD since ${timeLabel(series, bin.cvdStart)} ${series.basis === 'utc' ? 'UTC' : 'elapsed'}${reason ? ` · ${reason}` : ''}`;
+}
+
+function responseContext(series: Series, bin: Bin): string {
+  const cutoff = bin.end < series.end ? bin.end : series.end;
+  const age = bin.finalTime === null ? 'Unavailable' : `${elapsedLabel(cutoff - bin.finalTime)} (${cutoff - bin.finalTime} ns)`;
+  return `In-bin response (first → last exact timestamp-group VWAP): ${formatResponse(bin, 'response')}; Event VWAP → next VWAP: ${formatResponse(bin, 'after')}; Final group → next VWAP: ${formatResponse(bin, 'nextFromFinal')}; Final group age: ${age} to exclusive cutoff${series.basis === 'mono' ? ' · admission frontier groups, not original receipt times' : ''}`;
+}
+
+const RESPONSE_CENSORING = 'Both next-interval comparisons are withheld until the event and immediately next interval are closed, positive-volume, fully known-side and in the same uninterrupted segment. In-bin response may describe a partial interval; it requires two distinct exact timestamp groups and never implies a closed candidate.';
+
 export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
   const container = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1000);
-  const [cursor, setCursor] = useState<{ key: string; start: bigint } | null>(null);
+  const [cursor, setCursor] = useState<{ key: string; start: bigint; bins: readonly Bin[]; selection: Bin | null; width: number } | null>(null);
   const instructionsId = useId();
 
   useEffect(() => {
@@ -118,7 +131,8 @@ export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
       if (point.cvd === null) continue;
       const previous = points[index - 1];
       const connected = previous && previous.cvd !== null && previous.bin.closed && point.bin.closed
-        && previous.bin.end === point.bin.start && previous.bin.segment === point.bin.segment;
+        && previous.bin.end === point.bin.start && previous.bin.segment === point.bin.segment
+        && point.bin.cvdStart !== null && previous.bin.cvdStart === point.bin.cvdStart;
       path += `${connected ? 'L' : 'M'}${point.center},${cvdY(point.cvd)}`;
     }
     const tickCount = Math.max(2, Math.min(8, Math.floor((width - LEFT - RIGHT) / 110)));
@@ -135,7 +149,8 @@ export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
   }, [bins, width]);
 
   const selectedIndex = selected ? bins.findIndex(bin => bin.start === selected.start && bin.end === selected.end) : -1;
-  const cursorIndex = cursor?.key === series.key ? bins.findIndex(bin => bin.start === cursor.start) : -1;
+  const cursorIndex = cursor?.key === series.key && cursor.bins === bins && cursor.selection === selected && cursor.width === width
+    ? bins.findIndex(bin => bin.start === cursor.start) : -1;
   const activeIndex = cursorIndex >= 0 ? cursorIndex : selectedIndex >= 0 ? selectedIndex : bins.length - 1;
   const active = bins[activeIndex];
   const activePoint = plot?.points[activeIndex];
@@ -162,15 +177,16 @@ export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
   const rangeLabel = plot && first && last
     ? `Requested intervals ${timeLabel(series, first.start)}–${timeLabel(series, last.end)} ${timeBasis}; observed ${observedRange} · ${bins.length} intervals · ${plot.partial} partial · ${plot.empty} empty · ${plot.mixed} mixed/withheld · ${plot.withheld} CVD unavailable`
     : 'Observed range unavailable';
-  const laterLabel = active?.after == null ? 'Later response (separate): unavailable'
-    : `Later response (separate next closed interval): ${active.after > 0 ? '+' : ''}${active.after.toFixed(2)} bp`;
+  const accumulationLabel = active ? cvdContext(series, active) : 'CVD unavailable';
   const exactReadout = active && inspected
-    ? `${inspectionLabel} requested interval ${intervalLabel}; observed ${activeObserved}; ${intervalState(active)}; known-side delta subtotal ${inspected.delta}; CVD ${inspectedCvd ?? 'unavailable'}; buy ${inspected.buy}; sell ${inspected.sell}; unknown ${inspected.unknown}; observed volume ${inspected.volume} base units; ${active.prints.length} prints${burstLabel ? `; ${burstLabel}` : ''}${active.stalled ? '; in-bin stalled response candidate' : ''}${active.fading ? '; in-bin fading flow versus preceding burst' : ''}; ${laterLabel}`
+    ? `${inspectionLabel} requested interval ${intervalLabel}; observed ${activeObserved}; ${intervalState(active)}; known-side delta subtotal ${inspected.delta}; CVD ${inspectedCvd ?? 'unavailable'}; ${accumulationLabel}${active.cvdStart === null ? '' : ` (${active.cvdStart} ns)`}; buy ${inspected.buy}; sell ${inspected.sell}; unknown ${inspected.unknown}; observed volume ${inspected.volume} base units; ${active.prints.length} prints${burstLabel ? `; ${burstLabel}` : ''}${active.stalled ? '; in-bin stalled response candidate' : ''}${active.fading ? '; in-bin fading flow versus preceding burst' : ''}; ${responseContext(series, active)}; ${RESPONSE_CENSORING}`
     : 'No observed intervals';
+  const plotTitle = `${rangeLabel}; ${exactReadout}`;
 
   function indexAtPointer(event: { currentTarget: SVGSVGElement; clientX: number }): number {
     if (!plot) return -1;
     const bounds = event.currentTarget.getBoundingClientRect();
+    if (bounds.width <= 0) return -1;
     const x = (event.clientX - bounds.left) / bounds.width * width;
     if (x < LEFT || x > width - RIGHT) return -1;
     return plot.points.findIndex(point => x >= point.left && x < point.right);
@@ -178,12 +194,15 @@ export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
 
   function inspect(index: number) {
     const bin = bins[index];
-    if (bin) setCursor({ key: series.key, start: bin.start });
+    if (!bin) { setCursor(null); return; }
+    setCursor(previous => previous?.key === series.key && previous.start === bin.start
+      && previous.bins === bins && previous.selection === selected && previous.width === width
+      ? previous : { key: series.key, start: bin.start, bins, selection: selected, width });
   }
 
   function navigate(event: KeyboardEvent<SVGSVGElement>) {
-    if (!bins.length) return;
-    let index = activeIndex;
+    if (!bins.length || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
+    let index = selectedIndex >= 0 ? selectedIndex : bins.length - 1;
     switch (event.key) {
       case 'ArrowLeft': case 'ArrowDown': index--; break;
       case 'ArrowRight': case 'ArrowUp': index++; break;
@@ -199,7 +218,7 @@ export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
     index = Math.max(0, Math.min(bins.length - 1, index));
     const bin = bins[index];
     if (bin) {
-      inspect(index);
+      setCursor(null);
       onSelect(bin);
     }
   }
@@ -227,12 +246,12 @@ export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
           const index = indexAtPointer(event);
           const bin = bins[index];
           if (bin) {
-            inspect(index);
+            setCursor(null);
             onSelect(bin);
             event.currentTarget.focus({ preventScroll: true });
           }
         }}>
-        <title>{`${rangeLabel}; ${exactReadout}`}</title>
+        <title>{plotTitle}</title>
         {plot.points.filter(point => !point.bin.closed).map(point => <rect key={point.bin.start.toString()}
           className="flow-timeline-partial" x={point.left} y={2} width={point.right - point.left} height={94} />)}
         {selectedPoint && <rect className="flow-timeline-selection" x={selectedPoint.left} y={2}
@@ -258,8 +277,9 @@ export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
           const barHeight = point.delta === null || plot.deltaMax === 0 ? 0 : Math.abs(point.delta) / plot.deltaMax * DELTA_RANGE;
           const direction = point.delta === null || point.delta === 0 ? 'flat' : point.delta > 0 ? 'buy' : 'sell';
           const values = quantities(bin);
+          const title = `${timeLabel(series, bin.start)}–${timeLabel(series, bin.end)} ${timeBasis}; ${intervalState(bin)}; known-side delta ${values.delta}; CVD ${point.cvd === null ? 'unavailable' : bin.cvd}; ${cvdContext(series, bin)}; volume ${values.volume} base; buy ${values.buy}; sell ${values.sell}; unknown ${values.unknown}; ${responseContext(series, bin)}`;
           return <g key={bin.start.toString()} className={!bin.closed || bin.segment === null || /[1-9]/.test(bin.unknown) ? 'flow-timeline-unsettled' : undefined}>
-            <title>{`${timeLabel(series, bin.start)}–${timeLabel(series, bin.end)} ${timeBasis}; ${intervalState(bin)}; known-side delta ${values.delta}; CVD ${point.cvd === null ? 'unavailable' : bin.cvd}; volume ${values.volume} base; buy ${values.buy}; sell ${values.sell}; unknown ${values.unknown}`}</title>
+            <title>{title}</title>
             {point.delta !== null ? <rect className={`flow-timeline-bar flow-timeline-${direction}`}
               x={point.left + Math.min(1.5, (point.right - point.left) / 4)}
               width={Math.max(.5, point.right - point.left - 3)}
@@ -287,7 +307,9 @@ export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
       {active && inspected ? <>
         <span className={activeIndex === selectedIndex ? 'flow-timeline-selected-label' : undefined} title={`Requested interval [${active.start}, ${active.end}) ns`}>{inspectionLabel} {intervalLabel}</span>
         <span>Known-side Δ <b className={activePoint?.delta == null || activePoint.delta === 0 ? undefined : activePoint.delta < 0 ? 'flow-timeline-negative' : 'flow-timeline-positive'}>{inspected.delta === 'unavailable' ? 'unavailable' : signed(formatQty(active.delta))}</b></span>
-        <span>CVD <b>{inspectedCvd == null ? 'unavailable' : formatQty(inspectedCvd)}</b></span>
+        <span className="flow-timeline-accumulation" title={active.cvdStart === null ? accumulationLabel : `${accumulationLabel} · ${active.cvdStart} ns`}>
+          {accumulationLabel}{inspectedCvd == null ? '' : <> · <b>{signed(formatQty(inspectedCvd))}</b></>}
+        </span>
         {burstLabel && <span className="flow-timeline-burst-label">{burstLabel}</span>}
         <span className={`flow-timeline-context${!active.closed ? ' flow-timeline-partial-label' : ''}`}>{intervalState(active)}{!active.closed ? ` · Observed ${activeObserved}` : ''}</span>
       </> : <span>Known-side delta only; unknown side excluded.</span>}
@@ -299,7 +321,9 @@ export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
       CVD uses a local-range linear axis, not a zero baseline; constant values are centered.
       CVD accumulates within each uninterrupted segment of the displayed window; gaps, unknown sides, mixed segments, partial intervals and resets are not connected.
       Time ticks mark actual interval boundaries. The observed range excludes any unobserved portion of partial intervals.
-      Hover previews an interval without changing selection; click to select. Later response is separate next-interval evidence, not in-bin activity.
+      Hover previews an interval without changing selection; click to select.
+      Event VWAP → next VWAP and Final group → next VWAP are separate next-interval evidence, not in-bin activity.
+      {RESPONSE_CENSORING}
       Arrow keys select adjacent intervals; Home and End select first and last; Page keys move ten intervals.
       Dashed amber bands are partial intervals. Burst diamonds mark observed-volume bursts, not trader intent.
     </span>

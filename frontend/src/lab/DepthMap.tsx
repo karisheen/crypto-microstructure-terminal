@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import { compareDepth } from '../depth-ladder-model';
-import { timeLabel } from './model';
+import { compareDepth, formatDepthImbalance } from '../depth-ladder-model';
+import { elapsedLabel, timeLabel } from './model';
 import type { Depth, PlotProps } from './model';
-import { depthGeometry, depthIntervalKey, depthMapModel, depthPriceLabel, depthRebound, depthScope, depthSelectionBin, moveDepthSelection, priorDepthSample } from './depth-model';
+import { depthColumnWindow, depthGeometry, depthIntervalKey, depthMapModel, depthPriceLabel, depthRebound, depthScope, depthSelectionBin, depthStackInspection, moveDepthSelection, priorDepthSample } from './depth-model';
 import type { DepthRow } from './depth-model';
 
 interface Selection { scope: string; interval: string; sample: string; side: 'bid' | 'ask'; price: string }
-const elapsed = (ns: bigint): string => `${(Number(ns / 1_000_000n) / 1000).toFixed(3)}s`;
+function touchLabel(price: string | null, grid: NonNullable<Depth['grid']>): string {
+  if (price === null) return 'unknown';
+  return `${price} · ${compareDepth(price, grid.low) >= 0 && compareDepth(price, grid.high) < 0 ? 'inside' : 'outside'} grid`;
+}
 
 function provenance(book: Depth): { block: string | null; fields: readonly (readonly [string, string])[] } {
   // Sources encode exact reference tuples; authored fixtures may use plain references.
@@ -23,24 +26,42 @@ function provenance(book: Depth): { block: string | null; fields: readonly (read
 export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
   const model = useMemo(() => depthMapModel(series), [series]);
   const baseGeometry = useMemo(() => depthGeometry(model), [model]);
+  const priceLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const sample of model.samples) for (const row of sample.rows) {
+      if (!labels.has(row.price)) labels.set(row.price, depthPriceLabel(series, row.price));
+    }
+    return labels;
+  }, [model, series]);
   const plot = useRef<HTMLDivElement>(null);
-  const [viewport, setViewport] = useState<{ width: number; height: number } | null>(null);
+  const lab = useRef<HTMLElement>(null);
+  // Do not construct the complete SVG before the browser has measured its viewport.
+  // A standalone static render still includes every sample without any DOM support.
+  const [viewport, setViewport] = useState<{ width: number; height: number } | null>(() =>
+    typeof window === 'undefined' ? null : { width: 0, height: 0 });
+  const [labWidth, setLabWidth] = useState(0);
+  const [scrollLeft, setScrollLeft] = useState(0);
   const hasSamples = model.samples.length > 0;
   useEffect(() => {
     const element = plot.current;
-    if (!element || typeof ResizeObserver === 'undefined') return;
+    const section = lab.current;
+    if (!element || !section) return;
     const measure = () => {
       const width = element.clientWidth, height = element.clientHeight;
+      setLabWidth(previous => previous === section.clientWidth ? previous : section.clientWidth);
       if (width <= 0 || height <= 0) return;
       setViewport(previous => previous?.width === width && previous.height === height ? previous : { width, height });
+      setScrollLeft(element.scrollLeft);
     };
     measure();
+    if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
+    observer.observe(section);
     observer.observe(element);
     return () => observer.disconnect();
   }, [hasSamples]);
   const geometry = useMemo(() => {
-    if (!viewport) return baseGeometry;
+    if (!viewport?.width || !viewport.height) return baseGeometry;
     const { left, top } = baseGeometry;
     const count = Math.max(1, model.samples.length);
     // Keep each discrete sample readable; only dense histories need horizontal scrolling.
@@ -70,6 +91,10 @@ export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
     }));
     return { left, top, bottom, column, width, height: bottom + 65, axis, cells };
   }, [baseGeometry, model.samples.length, viewport]);
+  const stickyAxis = !viewport?.width || viewport.width >= geometry.left + 120;
+  const columnWindow = depthColumnWindow(model.samples.length, geometry.left, geometry.column,
+    viewport === null ? null : { width: viewport.width, scrollLeft, stickyAxis });
+  const inWindow = (position: number) => position >= columnWindow.start && position < columnWindow.end;
   const scope = depthScope(series);
   const interval = depthIntervalKey(selected);
   const [choice, setChoice] = useState<Selection | null>(null);
@@ -82,20 +107,10 @@ export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
   const validChoice = !!chosenSample && prior >= 0 && chosenSample.book.t < cutoff && chosenSample.book.observed < cutoff;
   const index = validChoice ? chosen : prior;
   const sample = model.samples[index];
-  const visibleSelection = useRef<{ scope: string; interval: string; choice: Selection | null } | null>(null);
-  useEffect(() => {
-    const element = plot.current;
-    if (!element || !viewport) return;
-    const previous = visibleSelection.current;
-    visibleSelection.current = { scope, interval, choice };
-    // Follow navigation and interval handoffs, not new deliveries or inert playback.
-    if (previous?.scope === scope && previous.interval === interval && previous.choice === choice) return;
-    if (index < 0) return;
-    const left = geometry.left + index * geometry.column + 3;
-    const right = left + geometry.column - 6;
-    if (left < element.scrollLeft || right - left > element.clientWidth) element.scrollLeft = left;
-    else if (right > element.scrollLeft + element.clientWidth) element.scrollLeft = right - element.clientWidth;
-  }, [scope, interval, choice, index, geometry.left, geometry.column, viewport]);
+  const visibleSelection = useRef<{
+    scope: string; interval: string; choice: Selection | null; width: number; height: number; left: number;
+    columnLeft: number; columnRight: number; obscured: number; rowTop: number | null; rowBottom: number | null;
+  } | null>(null);
   const reference = useMemo(() => sample ? provenance(sample.book) : null, [sample]);
   const linkedBins = useMemo(() => model.samples.map(item => bins.find(bin => item.book.t >= bin.start && item.book.t < bin.end
     && item.book.observed < bin.end)), [model, bins]);
@@ -115,11 +130,51 @@ export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
   const nextRebound = candidateIndex >= 0 ? candidates[(candidateIndex + 1) % candidates.length]
     : candidates.find(candidate => candidate.position >= index) ?? candidates[0];
   const activeCell = geometry.cells[index]?.find(cell => cell.row === row);
+  useEffect(() => {
+    const element = plot.current;
+    if (!element || !viewport?.width || !viewport.height) return;
+    const previous = visibleSelection.current;
+    const columnLeft = geometry.left + index * geometry.column + 3;
+    const columnRight = columnLeft + geometry.column - 6;
+    const obscured = stickyAxis ? geometry.left : 0;
+    const rowTop = activeCell?.y ?? null;
+    const rowBottom = activeCell ? activeCell.y + activeCell.height : null;
+    visibleSelection.current = { scope, interval, choice, width: viewport.width, height: viewport.height,
+      left: geometry.left, columnLeft, columnRight, obscured, rowTop, rowBottom };
+    if (index < 0) return;
+    const unchanged = previous?.scope === scope && previous.interval === interval && previous.choice === choice;
+    // Resize follows only a previously in-view selection on each axis independently.
+    // Manual panning away survives until explicit navigation reveals the target again.
+    const revealColumn = !unchanged || ((previous.width !== viewport.width || previous.left !== geometry.left)
+      && previous.columnLeft < element.scrollLeft + previous.width
+      && previous.columnRight > element.scrollLeft + previous.obscured);
+    const revealRow = !unchanged || ((previous.height !== viewport.height || previous.rowTop !== rowTop || previous.rowBottom !== rowBottom)
+      && previous.rowTop !== null && previous.rowBottom !== null
+      && previous.rowTop < element.scrollTop + previous.height && previous.rowBottom > element.scrollTop);
+    if (revealColumn) {
+      const available = element.clientWidth - obscured;
+      // When even an unsticky column cannot fit, expose the chosen bid/ask hit target.
+      const left = activeCell && columnRight - columnLeft > available ? activeCell.x : columnLeft;
+      const right = activeCell && columnRight - columnLeft > available ? activeCell.x + activeCell.width : columnRight;
+      if (left < element.scrollLeft + obscured || right - left > available) element.scrollLeft = left - obscured;
+      else if (right > element.scrollLeft + element.clientWidth) element.scrollLeft = right - element.clientWidth;
+      setScrollLeft(element.scrollLeft);
+    }
+    if (activeCell && revealRow) {
+      if (activeCell.y < element.scrollTop) element.scrollTop = Math.max(0, activeCell.y - 4);
+      else if (activeCell.y + activeCell.height > element.scrollTop + element.clientHeight) {
+        element.scrollTop = activeCell.y + activeCell.height + 4 - element.clientHeight;
+      }
+    }
+  }, [scope, interval, choice, index, geometry.left, geometry.column, viewport, activeCell, stickyAxis]);
   const patternCells = rebound && row ? [index - 2, index - 1, index].flatMap(position => {
+    if (!inWindow(position)) return [];
     const cell = geometry.cells[position]?.find(candidate => candidate.row.side === row.side && compareDepth(candidate.row.price, row.price) === 0);
     return cell ? [cell] : [];
   }) : [];
   const grouped = series.step !== null;
+  const withheld = sample ? series.depthFences?.filter(fence => fence.t > sample.book.t && fence.t < cutoff) ?? [] : [];
+  const latestWithheld = withheld.at(-1);
 
   function choose(next: number, level?: DepthRow, priceOnly = false) {
     const target = model.samples[next];
@@ -132,7 +187,8 @@ export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
   }
 
   function handleKey(event: KeyboardEvent<HTMLDivElement>) {
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+      || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       if (!sample || !row) return;
@@ -147,19 +203,17 @@ export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
 
   // Selection is a separate overlay: changing the shared interval does not reconstruct thousands of cells.
   const scene = useMemo(() => <>
-    <text x="8" y="12" className="lab-depth__axis-title">{grouped ? 'Bin lower edge' : 'Price'} ({series.quote})</text>
-    {geometry.axis.map(({ price, y }) => <g key={price}>
-      <line x1={geometry.left} x2={geometry.width - 14} y1={y} y2={y} className="lab-depth__grid" />
-      <text x={geometry.left - 8} y={y + 3} textAnchor="end">{price}</text>
-    </g>)}
-    {model.samples.map((item, position) => {
+    {geometry.axis.map(({ price, y }) => <line key={price} x1={geometry.left} x2={geometry.width - 14} y1={y} y2={y} className="lab-depth__grid" />)}
+    {model.samples.slice(columnWindow.start, columnWindow.end).map((item, offset) => {
+      const position = columnWindow.start + offset;
       const x = geometry.left + position * geometry.column;
       const previous = model.samples[position - 1];
       const fence = previous && previous.book.segment !== item.book.segment;
       const gap = previous ? item.book.t - previous.book.t : null;
+      const sampleTime = timeLabel(series, item.book.t);
       return <g key={item.id} data-sample={position}>
         <rect x={x + 3} y={geometry.top - 6} width={geometry.column - 6} height={geometry.bottom - geometry.top + 12} className="lab-depth__sample">
-          <title>{`${timeLabel(series, item.book.t)} · observed sample${linkedBins[position] ? '' : ' · outside retained timeline'}`}</title>
+          <title>{`${sampleTime} · observed sample${linkedBins[position] ? '' : ' · outside retained timeline'}`}</title>
         </rect>
         <text x={x + geometry.column / 4} y={geometry.top - 12} textAnchor="middle" className="lab-depth__bid">Bid</text>
         <text x={x + geometry.column * 3 / 4} y={geometry.top - 12} textAnchor="middle" className="lab-depth__ask">Ask</text>
@@ -172,20 +226,20 @@ export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
             x={cell.x} y={cell.y} width={cell.width} height={cell.height}
             className={`lab-depth__cell lab-depth__cell--${level.side}${zero ? ' lab-depth__cell--zero' : ''}${evidence ? ' lab-depth__cell--rebound' : ''}`}
             fillOpacity={zero ? 0 : 0.12 + 0.88 * (contrast ? Math.sqrt(fraction) : fraction)}>
-            <title>{`${level.side} · ${grouped ? 'price bin' : 'price'} ${depthPriceLabel(series, level.price)} ${series.quote} · size ${level.size} base units${zero ? ' (measured zero)' : ''} · ${timeLabel(series, item.book.t)}${evidence ? ` · decrease → rebound: ${evidence.sizes.join(' → ')}` : ''}`}</title>
+            <title>{`${level.side} · ${grouped ? 'price bin' : 'price'} ${priceLabels.get(level.price)} ${series.quote} · size ${level.size} base units${zero ? ' (measured zero)' : ''} · ${sampleTime}${evidence ? ` · decrease → rebound: ${evidence.sizes.join(' → ')}` : ''}`}</title>
           </rect>;
         })}
-        <text x={x + geometry.column / 2} y={geometry.bottom + 24} textAnchor="middle">{timeLabel(series, item.book.t)}</text>
-        <text x={x + geometry.column / 2} y={geometry.bottom + 40} textAnchor="middle" className={fence ? 'lab-depth__fence-label' : ''}>{fence ? 'SEGMENT FENCE' : gap !== null ? `gap ${elapsed(gap)}` : 'first observed'}</text>
+        <text x={x + geometry.column / 2} y={geometry.bottom + 24} textAnchor="middle">{sampleTime}</text>
+        <text x={x + geometry.column / 2} y={geometry.bottom + 40} textAnchor="middle" className={fence ? 'lab-depth__fence-label' : ''}>{fence ? 'SEGMENT FENCE' : gap !== null ? `gap ${elapsedLabel(gap)}` : 'first observed'}</text>
         {item.omitted > 0 && <text x={x + geometry.column / 2} y={geometry.bottom + 55} textAnchor="middle" className="lab-depth__omission">
           <title>{`${item.omitted} observed rows omitted from this column by the render cap; included in sample totals. Omitted rows are not inferred zero or missing.`}</title>
           {item.omitted} omitted
         </text>}
       </g>;
     })}
-  </>, [geometry, grouped, series, model, linkedBins, rebounds, contrast]);
+  </>, [geometry, grouped, series, model, linkedBins, rebounds, contrast, priceLabels, columnWindow.start, columnWindow.end]);
 
-  return <section className="lab-depth" aria-label="Depth history">
+  return <section ref={lab} className={`lab-depth${labWidth > 0 && depthStackInspection(labWidth, baseGeometry.left) ? ' lab-depth--stacked' : ''}`} aria-label="Depth history">
     <header className="lab-depth__toolbar">
       <div><strong>RESTING DEPTH</strong><span>Absolute price × discrete observed sample</span></div>
       <label><input type="checkbox" checked={contrast} onChange={event => setContrast(event.target.checked)} /> Boost contrast</label>
@@ -200,7 +254,9 @@ export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
       <span>Outline = measured zero · blank = unknown · amber = decrease/rebound · equal-width samples, not elapsed duration · no walls interpolated</span>
     </div>
     {model.samples.length ? <>
-      <div ref={plot} className="lab-depth__plot" tabIndex={0} role="group" aria-label="Depth sample navigation: left and right select samples, up and down select prices, Home and End select first and last sample" onKeyDown={handleKey}>
+      <div ref={plot} className="lab-depth__plot" tabIndex={0} role="group" aria-label="Depth sample navigation: left and right select samples, up and down select prices, Home and End select first and last sample" onKeyDown={handleKey}
+        onScroll={event => setScrollLeft(event.currentTarget.scrollLeft)}>
+        <div className="lab-depth__surface" style={{ width: geometry.width, height: geometry.height }}>
         <svg width={geometry.width} height={geometry.height} role="img" aria-label={`Resting bid and ask size by absolute price in ${series.quote}, ${model.samples.length} observed samples`}
           onClick={event => {
             if (!(event.target instanceof Element)) return;
@@ -212,13 +268,21 @@ export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
             choose(position, level, !!level && position === index);
           }}>
           {scene}
-          {sample && <rect x={geometry.left + index * geometry.column + 3} y={geometry.top - 6} width={geometry.column - 6}
+          {sample && inWindow(index) && <rect x={geometry.left + index * geometry.column + 3} y={geometry.top - 6} width={geometry.column - 6}
             height={geometry.bottom - geometry.top + 12} className="lab-depth__selection" />}
           {patternCells.map((cell, position) => <rect key={position} x={cell.x} y={cell.y} width={cell.width} height={cell.height} className="lab-depth__pattern-selection">
             <title>{`Selected three-observation pattern · ${cell.row.size} base units`}</title>
           </rect>)}
-          {activeCell && <rect x={activeCell.x} y={activeCell.y} width={activeCell.width} height={activeCell.height} className="lab-depth__row-selection" />}
+          {activeCell && inWindow(index) && <rect x={activeCell.x} y={activeCell.y} width={activeCell.width} height={activeCell.height} className="lab-depth__row-selection" />}
         </svg>
+        <svg className={`lab-depth__price-axis${stickyAxis ? '' : ' lab-depth__price-axis--scrolling'}`} width={geometry.left} height={geometry.height} role="img" aria-label={`Depth price axis in ${series.quote}`}>
+          <text x="8" y="12" className="lab-depth__axis-title">
+            <tspan x="8">{grouped ? 'Bin lower edge' : 'Price'}</tspan>
+            <tspan x="8" dy="11">({series.quote})</tspan>
+          </text>
+          {geometry.axis.map(({ price, y }) => <text key={price} x={geometry.left - 8} y={y + 3} textAnchor="end">{price}</text>)}
+        </svg>
+        </div>
       </div>
       <div className="lab-depth__controls">
         <button type="button" onClick={() => choose(previousIndex)} disabled={previousIndex < 0}>Previous sample</button>
@@ -230,33 +294,52 @@ export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
         {nextRebound && <button type="button" onClick={() => choose(nextRebound.position, nextRebound.level)} title={`${candidates.length} qualifying price / side observations in this prefix`}>Next rebound</button>}
         {sample && <label>{grouped ? 'Price bin / side' : 'Price / side'} <select aria-label="Depth evidence price" value={row ? sample.rows.indexOf(row) : -1} onChange={event => choose(index, sample.rows[Number(event.target.value)], true)}>
           {!row && <option value={-1}>No observed rows</option>}
-          {sample.rows.map((level, position) => <option key={`${level.side}:${level.price}:${position}`} value={position}>{depthPriceLabel(series, level.price)} {series.quote} · {level.side}{rebounds[index]?.has(level) ? ' · decrease/rebound' : ''}</option>)}
+          {sample.rows.map((level, position) => <option key={`${level.side}:${level.price}:${position}`} value={position}>{priceLabels.get(level.price)} {series.quote} · {level.side}{rebounds[index]?.has(level) ? ' · decrease/rebound' : ''}</option>)}
         </select></label>}
       </div>
     </> : <div className="lab-depth__empty">No depth samples observed in this prefix. Executions do not reconstruct resting liquidity.</div>}
     <div className="lab-depth__inspection" role="region" aria-label="Selected depth evidence" aria-live="polite">
       {sample ? <>
-        <div className="lab-depth__totals">
-          <span>Observed bid <b className="lab-depth__bid">{sample.bid ?? 'unknown'}</b></span>
-          <span>Observed ask <b className="lab-depth__ask">{sample.ask ?? 'unknown'}</b></span>
-          <span>Normalized imbalance <b>{sample.imbalance === null ? 'unknown' : `${sample.imbalance >= 0 ? '+' : ''}${(sample.imbalance * 100).toFixed(1)}%`}</b></span>
-          <span>Size: base units · (bid − ask) / (bid + ask), all rows in this admitted sample, not only those drawn</span>
-          {sample.omitted > 0 && <span className="lab-depth__omission">{sample.omitted} observed rows omitted from drawing; included in totals. Omitted rows are not inferred zero or missing.</span>}
-        </div>
         <div className="lab-depth__evidence">
           <span><b>{timeLabel(series, sample.book.t)}</b> · {series.basis === 'utc' ? 'UTC' : 'monotonic'}{reference?.block !== null && reference?.block !== undefined ? ` · block ${reference.block}` : ' · observed boundary'}</span>
+          {series.basis === 'mono' ? <>
+            <span>Book receipt age <b>{elapsedLabel(cutoff - sample.book.observed)}</b></span>
+            <span>Sample lag <b>{elapsedLabel(cutoff - sample.book.t)}</b></span>
+          </> : <span>Snapshot age <b>{elapsedLabel(cutoff - sample.book.t)}</b> · source UTC, not receipt</span>}
+          <span className="lab-depth__warning">Prior observation only; intervening depth unknown.</span>
+          {latestWithheld && <span className="lab-depth__warning">Depth withheld · latest {timeLabel(series, latestWithheld.t)} before cutoff. No persistence inferred.</span>}
+          {grouped && (sample.book.grid ? <>
+            <span>Grid bounds <b>{`[${sample.book.grid.low}, ${sample.book.grid.high}) ${series.quote}`}</b></span>
+            <span className={sample.book.grid.bestBid === null || compareDepth(sample.book.grid.bestBid, sample.book.grid.low) < 0 || compareDepth(sample.book.grid.bestBid, sample.book.grid.high) >= 0 ? 'lab-depth__warning' : undefined}>Bid touch {touchLabel(sample.book.grid.bestBid, sample.book.grid)}</span>
+            <span className={sample.book.grid.bestAsk === null || compareDepth(sample.book.grid.bestAsk, sample.book.grid.low) < 0 || compareDepth(sample.book.grid.bestAsk, sample.book.grid.high) >= 0 ? 'lab-depth__warning' : undefined}>Ask touch {touchLabel(sample.book.grid.bestAsk, sample.book.grid)}</span>
+            {sample.imbalanceReason && <span className="lab-depth__warning">{sample.book.grid.partial ? 'Partial grid · ' : ''}{sample.imbalanceReason}</span>}
+          </> : <span className="lab-depth__warning">Grid bounds unavailable · bid touch unknown · ask touch unknown</span>)}
           <span>{row ? <>{row.side} {grouped ? 'price bin' : 'price'} <b>{depthPriceLabel(series, row.price)} {series.quote}</b> · resting size <b>{row.size}</b> base units{compareDepth(row.size, '0') === 0 ? ' (measured zero)' : ''}</> : 'No rows observed in this sample.'}</span>
-          <span>Prior observation only · {elapsed(cutoff - sample.book.t)} before selected cutoff; intervening depth unknown{sample.omitted ? ` · ${sample.omitted} rows outside display` : ''}.</span>
+        </div>
+        <div className="lab-depth__totals">
+          <span>{grouped ? 'Grid imbalance' : 'Top-20 imbalance'} <b>{sample.imbalanceReason === null ? formatDepthImbalance(sample.bid, sample.ask) : 'Unavailable'}</b>{!grouped && sample.imbalanceReason ? ` · ${sample.imbalanceReason}` : ''}</span>
+          <span>±1 bp imbalance <b>{sample.band.reason === null ? formatDepthImbalance(sample.band.bid, sample.band.ask) : 'Unavailable'}</b>{sample.band.reason ? ` · ${sample.band.reason}` : ''}</span>
+          <span>Observed bid <b className="lab-depth__bid">{sample.bid ?? 'unknown'}</b></span>
+          <span>Observed ask <b className="lab-depth__ask">{sample.ask ?? 'unknown'}</b></span>
+          {sample.omitted > 0 && <span className="lab-depth__omission">{sample.omitted} observed rows omitted from drawing; included in totals.</span>}
         </div>
         <div className="lab-depth__diagnostic">
           {rebound && row ? <><strong>Observed {grouped ? 'same-bin' : 'same-price'} decrease → rebound</strong><span>{rebound.sizes.join(' → ')} base units at {depthPriceLabel(series, row.price)} {series.quote} ({row.side}).</span>
             <span>{rebound.books.map(book => timeLabel(series, book.t)).join(' → ')}</span></>
             : <span>No comparable three-sample decrease → rebound at the selected {grouped ? 'price bin' : 'price'}.</span>}
-          <span>Three consecutive observed samples only. Missing rows are unknown, never zero. Not intent, a refill count, or inferred fills.</span>
         </div>
         <details className="lab-depth__technical">
           <summary>Technical evidence · exact times and provenance</summary>
           <div>Source {series.source}</div>
+          <div>Ages are measured to the exclusive selected cutoff.{series.basis === 'utc' ? ' No receipt clock supplied.' : ''}</div>
+          <div>Size: base units · (bid − ask) / (bid + ask), all rows in this admitted sample, not only those drawn. {grouped ? 'Grid-scoped, not full-book or fixed-band depth.' : 'Historical sampled top-20 depth, not full-book or fixed-band depth.'}</div>
+          <div>Exact midpoint ±1 bp, inclusive endpoints; independent of the display grid. Not executable liquidity.</div>
+          {sample.imbalanceReason && <div>{grouped ? 'Grid imbalance' : 'Top-20 imbalance'} unavailable: {sample.imbalanceReason}</div>}
+          {sample.omitted > 0 && <div>{sample.omitted} rows outside display. Omitted rows are not inferred zero or missing.</div>}
+          {withheld.length > 0 && <div>Depth withheld after this sample and before cutoff: {withheld.map(fence => `${timeLabel(series, fence.t)} · ${fence.reason}`).join('; ')}. No persistence inferred.</div>}
+          <div>Three consecutive observed samples only. Missing rows are unknown, never zero. Not intent, a refill count, or inferred fills.</div>
+          <div>Exclusive cutoff {cutoff.toString()} ns · {series.basis === 'mono' ? `book receipt age ${cutoff - sample.book.observed} ns · sample lag ${cutoff - sample.book.t} ns` : `snapshot age ${cutoff - sample.book.t} ns`}</div>
+          <div>±1 bp exact sums: bid {sample.band.bid ?? 'unavailable'} · ask {sample.band.ask ?? 'unavailable'} base units{sample.band.low !== undefined ? ` · inclusive [${sample.band.low}, ${sample.band.high}] ${series.quote}` : ''}</div>
           {(rebound?.books ?? [sample.book]).map(book => <div key={`${book.t}:${book.ref}`} className="lab-depth__reference">
             <b>{timeLabel(series, book.t)}</b> · t={book.t.toString()} ns · observed={book.observed.toString()} ns
             <dl>{provenance(book).fields.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>

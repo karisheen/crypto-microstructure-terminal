@@ -68,8 +68,10 @@ Hyperliquid default perpetuals (`hyperliquid:info:perpetual:<symbol>`).
 All are USDC-settled; HYPE is USDC-quoted, the other five USDT-quoted.
 The playhead covers **2026-11-17 04:06:00–04:10:30 UTC**, initially paused at
 04:09:31. Books retain their source sample time between replacements; fills retain
-source timestamps, including ties. No intervening L2, receipt clock, complete
-order history, account data, mark or funding series is fabricated.
+source timestamps, including ties. **Latest timestamp group** summarizes tied
+fills by count, side volumes and VWAP without inventing an internal execution
+order; stepping admits the group together. No intervening L2, receipt clock,
+complete order history, account data, mark or funding series is fabricated.
 [Open it locally](#run-the-terminal); it is neither a live feed nor native exchange
 recording replay.
 
@@ -81,29 +83,65 @@ Use **Jump to interval** to pause at a closed bucket's last included instant, ne
 to reveal later data. Return with **Market overview**, choose HYPE and repeat
 within its own scope:
 BTC's USDT prices and HYPE's USDC prices are not interchangeable.
+For a benchmark comparison, select BTC **04:08:10** and **04:08:40 UTC** at
+10 seconds. The latter's **Event VWAP → next VWAP** is **+0.4646 bp**, but
+**Final group → next VWAP** is **+0.0203 bp**: most of the difference precedes
+classification and reflects the reference price, not an executable markout.
+Read **In-bin response** and **Final group age** alongside both.
+[BTC A/B and ETH reset examples](docs/live-display/reservoir.md#btc-benchmarks-and-an-eth-reset).
 
 Native **Resting → Flow Lab** instead freezes the last painted chart at open;
 the underlying source continues. Close and reopen for a new snapshot. Native
 Flow Lab has no clock seek. Both paths label their source, clock and partial
-intervals; local bookmarks are not saved. The initial highest-volume closed
-interval and candidate ranking are retrospective, not advance alerts. Multiples
-require a closed, positive-volume, fully known-side current interval and four
-adjacent qualifying closed intervals in the same segment. Later response requires
-both the selected and immediately next intervals to qualify and close; it never
-enters candidate selection.
+intervals; local bookmarks are not saved. Initial selection prefers the
+highest-volume qualifying burst, with closed/populated fallbacks; selection and
+ranking are retrospective, not advance alerts. Changing interval width preserves
+a manual selection's latest included instant, not its CVD run or classification.
+Multiples require a closed, positive-volume, fully known-side current interval
+and four adjacent qualifying closed intervals in the same segment. Both
+next-VWAP comparisons require the selected and immediately next intervals to
+qualify and close; neither enters candidate selection. Reservoir's exclusive
+cutoff is playhead + 1 ms; native uses the earlier of current time and requested
+end without that addition. Original native receipt evidence remains separate
+from the admission/replay frontier used for grouping; neither establishes
+publication or screen availability at a decision cutoff.
+
 Advancing playback does not repair unknown sides or gaps. Empty flow is
 unavailable, not zero; unknown-side-only flow has volume but no signed delta.
-Balanced known buys and sells can have genuine zero delta.
+Balanced known buys and sells can have genuine zero delta. Historical overview
+**observed signed total** starts at the extract start; Flow Lab's **CVD since**
+names the eligible run's start and reset cause. At ETH **04:09:49.999 UTC**,
+5-second CVD is **+0.7276 ETH** since 04:09:40 (**prior bin empty**), while
+10-second CVD and the observed signed total are **-286.6875 ETH**. The same
+fills can have different accumulation anchors after rebucketing; gaps stay gaps.
 
 Native depth cells represent **`[low, high)` display bins**, not individual prices
-or necessarily exchange ticks. Eligible same-bin, same-side displayed rebounds
-do not establish actual refill; Reservoir's same-price comparisons are limited
-to sparse minute samples. Missing depth is unknown, not zero, and sample-to-cutoff
-lag is not delivery latency. Source prices, sizes and exact totals remain exact;
-derived VWAP is approximate and multiples/responses are rounded for display.
-Thresholds use unrounded values. Candidate bursts, stalled response and fading
-flow describe observations, not trader identity, absorption proof or a price
-forecast. [Exact rules and limits](docs/live-display/reservoir.md#flow-lab-definitions).
+or necessarily exchange ticks. **Grid imbalance** describes those bounded cells;
+**Top-20 imbalance** describes Reservoir's sample. **±1 bp imbalance** instead
+requires independent coverage of both exact midpoint-band outer edges, includes
+both endpoints and uses pre-grid sizes. Missing coverage or a zero denominator
+is unavailable. The separate **common adaptive display OBI** uses a symmetric
+band limited by the shortest covered side across every eligible same-quote,
+verified-base member, not a fixed band, OFI or the merged ladder cap.
+
+Eligible same-bin, same-side displayed rebounds do not establish actual refill;
+Reservoir's same-price comparisons are limited to sparse minute samples.
+**Book receipt age** and **Sample lag** separate underlying native book receipt
+from sampling; Reservoir has source-sample UTC only, not delivery latency.
+Missing depth is unknown, not zero. Source prices, sizes and exact totals remain
+exact; derived VWAP is approximate. Responses show four decimal bp with signed
+`<0.0001` for smaller nonzero values; multiples use two decimals. Thresholds use
+unrounded values. Candidate bursts, stalled response and fading flow describe
+observations, not trader identity, absorption proof or a price forecast.
+[Exact rules and limits](docs/live-display/reservoir.md#flow-lab-definitions).
+
+**Perp lens pins need comparable clocks.** Same-scope observations must carry
+the same monitor-lifetime clock ID and increasing monotonic receipts; missing
+clock evidence never falls back to wall time. Funding retains its supplied rate,
+interval and payment semantics; an absent interval stays unknown. In ordinary
+replay **Event Docket**, a native rejection carries a continuity warning on both
+the selected event and its pin. Staging remains separate from pressing **Seek**.
+[Context and pin limits](docs/live-display/reservoir.md#separate-native-context-and-replay-pins).
 
 **Lists and refresh are explicit.** Favorites are passive exact IDs. Optional
 **Save list / Restore list / Forget list** store only a version and favorite/monitor

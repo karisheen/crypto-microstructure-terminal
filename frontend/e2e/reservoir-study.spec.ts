@@ -168,9 +168,107 @@ test('licensed historical study is offline, bounded, inspectable and responsive 
   await expect(root.getByText(/\bstale\b/i)).toHaveCount(0);
   await expect(root.locator('.hero-freshness, .source-banner, [data-testid="replay-step"]')).toHaveCount(0);
 
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(root).toBeVisible();
-  await expect(root.locator('[data-study-chart]')).toBeVisible();
+  for (const viewport of [{ width: 390, height: 844 }, { width: 834, height: 390 }, { width: 1440, height: 670 }]) {
+    await page.setViewportSize(viewport);
+    await expect(root).toBeVisible();
+    await expect(root.locator('[data-study-chart]')).toBeVisible();
+    if (viewport.height === 670) {
+      const layout = await root.locator('.study-chart-cell, .study-depth-cell, .study-footer')
+        .evaluateAll(elements => elements.map(element => {
+          const rect = element.getBoundingClientRect();
+          return { top: rect.top, bottom: rect.bottom, height: rect.height };
+        }));
+      expect(layout).toHaveLength(3);
+      expect(layout[0]!.height, 'Upper price chart retains usable height').toBeGreaterThan(120);
+      expect(layout[1]!.height, 'Sampled depth retains usable height').toBeGreaterThan(120);
+      for (const rect of layout) {
+        expect(rect.top).toBeGreaterThanOrEqual(0);
+        expect(rect.bottom).toBeLessThanOrEqual(viewport.height + 1);
+      }
+      await expect(license).toBeVisible();
+    }
+    const flow = root.getByRole('region', { name: 'Crossed fill cumulative delta' });
+    const plot = flow.getByRole('img');
+    await plot.scrollIntoViewIfNeeded();
+    const bar = plot.locator('rect.study-flow-bar').filter({
+      has: page.locator('title', { hasText: /^04:08:40 UTC · Δ / }),
+    });
+    await expect(bar).toHaveCount(1);
+    const title = await bar.locator('title').textContent();
+    const valuesInBar = title?.match(/^04:08:40 UTC · Δ ([^ ]+) · max \|Δ\| [^ ]+ · Extract-wide observed signed total since 04:06:00 UTC: ([^ ]+)$/);
+    expect(valuesInBar).toBeTruthy();
+    await flow.locator('.study-analytic-inspection').scrollIntoViewIfNeeded();
+    await expect(plot).toBeInViewport();
+    const x = await bar.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      return bounds.left + bounds.width / 2;
+    });
+    const plotBounds = await plot.boundingBox();
+    expect(plotBounds).not.toBeNull();
+    await page.mouse.move(x, plotBounds!.y + plotBounds!.height / 2);
+    const inspection = flow.locator('.study-analytic-inspection');
+    const values = inspection.locator('.study-flow-inspection-values > span');
+    await expect(values.first()).toHaveText('04:08:40–04:08:45 UTC');
+    await expect(values.nth(1)).toContainText('Δ');
+    await expect(values.nth(1).locator('b')).toHaveAttribute('title', valuesInBar![1]!);
+    await expect(values.nth(2)).toContainText('Observed Σ');
+    await expect(values.nth(2).locator('b')).toHaveAttribute('title', valuesInBar![2]!);
+    await expect(inspection.locator('.study-flow-extract-anchor')).toHaveText('Extract-wide observed signed total since 04:06:00 UTC');
+    await expect.poll(() => inspection.evaluate(element => {
+      const cell = element.closest('.study-flow-cell')!.getBoundingClientRect();
+      const outer = element.getBoundingClientRect();
+      const fields = [...element.querySelectorAll('.study-flow-inspection-values > span')].slice(0, 3);
+      const anchor = element.querySelector('.study-flow-extract-anchor')!;
+      if (fields.length !== 3) return false;
+      const fits = (rect: DOMRect, bounds: DOMRect) =>
+        rect.width > 0 && rect.height > 0
+        && rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1
+        && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
+      const textRects = (node: Element) => {
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        const rects: DOMRect[] = [];
+        for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+          if (!text.textContent?.trim()) continue;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          rects.push(...range.getClientRects());
+        }
+        return rects;
+      };
+      const fieldRects = fields.map(field => field.getBoundingClientRect());
+      const anchorRect = anchor.getBoundingClientRect();
+      const visibleText = [...fields, anchor].every(node => {
+        const rects = textRects(node);
+        if (!rects.length) return false;
+        return rects.every(rect => {
+          if (!fits(rect, outer) || !fits(rect, cell)) return false;
+          for (let ancestor: Element | null = node; ancestor; ancestor = ancestor.parentElement) {
+            const style = getComputedStyle(ancestor);
+            const bounds = ancestor.getBoundingClientRect();
+            if (/(hidden|clip|auto|scroll)/.test(style.overflowX)
+              && (rect.left < bounds.left - 1 || rect.right > bounds.right + 1)) return false;
+            if (/(hidden|clip|auto|scroll)/.test(style.overflowY)
+              && (rect.top < bounds.top - 1 || rect.bottom > bounds.bottom + 1)) return false;
+          }
+          return rect.left >= -1 && rect.right <= innerWidth + 1
+            && rect.top >= -1 && rect.bottom <= innerHeight + 1;
+        });
+      });
+      return visibleText && fieldRects.every(rect => fits(rect, outer))
+        && Math.max(...fieldRects.map(rect => rect.top)) - Math.min(...fieldRects.map(rect => rect.top)) <= 1
+        && fits(anchorRect, outer) && fits(anchorRect, cell)
+        && anchorRect.top >= Math.max(...fieldRects.map(rect => rect.bottom)) - 1;
+    }), { message: 'Hovered values and the complete extract anchor remain unclipped in the flow cell' }).toBe(true);
+    await noRootOverflow(page);
+  }
+  await page.setViewportSize({ width: 1440, height: 430 });
+  const footer = root.locator('.study-footer');
+  expect(await root.evaluate(element => element.scrollHeight > element.clientHeight),
+    'Very short windows scroll the study rather than cropping chart or licensing').toBe(true);
+  await footer.scrollIntoViewIfNeeded();
+  await expect(license).toBeInViewport();
+  await root.locator('.study-chart-cell').scrollIntoViewIfNeeded();
+  await expect(root.locator('[data-study-chart]')).toBeInViewport();
   await noRootOverflow(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await noRootOverflow(page);
@@ -191,6 +289,7 @@ test('historical arrows retain seconds while execution steps preserve exact tied
   await terminal.close();
   await expect.poll(() => sessions(api)).toEqual([]);
   const page = await terminal.context().newPage();
+  await page.setViewportSize({ width: 1920, height: 1080 });
   const apiRequests: string[] = [], websockets: string[] = [];
   page.on('request', request => {
     const url = new URL(request.url());
@@ -216,12 +315,7 @@ test('historical arrows retain seconds while execution steps preserve exact tied
   const clock = root.getByLabel('Historical clock', { exact: true });
   const stored = await storage(page);
   const market = source.markets.find(item => item.symbol === 'BTC')!;
-  const tied = market.trades.find((trade, index, trades) =>
-    trade[0] > initial && trade[0] < last - 1000 && trade[0] % 1000 !== 0
-    && index > 0 && trades[index - 1]![0] < trade[0] && trades[index + 1]?.[0] === trade[0]
-  );
-  expect(tied, 'Licensed BTC extract includes a subsecond tied execution group').toBeDefined();
-  const tiedMs = tied![0];
+  const tiedMs = day(4, 8, 13) + 950;
   const times = [...new Set(market.trades.map(trade => trade[0]))];
   const index = times.indexOf(tiedMs);
   const before = times[index - 1]!;
@@ -230,6 +324,50 @@ test('historical arrows retain seconds while execution steps preserve exact tied
   expect(after).toBeGreaterThan(tiedMs);
   const tiedRows = root.getByRole('region', { name: 'Crossed executions' }).locator(`tr[data-trade-ms="${tiedMs}"]`);
   const tiedTrades = market.trades.filter(trade => trade[0] === tiedMs);
+  expect(tiedTrades).toHaveLength(2);
+  expect(tiedTrades).toEqual(expect.arrayContaining([
+    [tiedMs, 'sell', '64930', '0.01232'],
+    [tiedMs, 'buy', '64931', '0.02802'],
+  ]));
+  const execution = root.getByRole('group', { name: 'Latest crossed executions', exact: true });
+  const neutral = await root.evaluate(element => getComputedStyle(element).color);
+  const expectNeutralGroup = async () => {
+    await expect(execution.getByText('Latest timestamp group', { exact: true })).toBeVisible();
+    await expect(execution.locator('strong')).toHaveCSS('color', neutral);
+    const amounts = execution.locator('.study-group-volumes > span');
+    await expect(amounts).toHaveCount(2);
+    for (const amount of await amounts.all()) {
+      await expect(amount).toBeVisible();
+      await expect(amount).toHaveCSS('color', neutral);
+    }
+  };
+  const expectMixedHeader = async () => {
+    await expectNeutralGroup();
+    await expect(execution.getByText('≈ 64930.694 USDT VWAP', { exact: true })).toBeVisible();
+    await expect(execution.getByText('Buy 0.02802 BTC', { exact: true })).toBeVisible();
+    await expect(execution.getByText('Sell 0.01232 BTC', { exact: true })).toBeVisible();
+    await expect(execution).toContainText('2 fills · 04:08:13.950 UTC');
+    await expect(execution.locator('time')).toHaveAttribute('datetime', '2026-11-17T04:08:13.950Z');
+  };
+  const expectUnclippedHeader = async () => {
+    await execution.scrollIntoViewIfNeeded();
+    expect(await execution.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.textContent?.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects()) {
+          if (rect.left < Math.max(0, bounds.left) - 1
+            || rect.right > Math.min(innerWidth, bounds.right) + 1
+            || rect.top < Math.max(0, bounds.top) - 1
+            || rect.bottom > Math.min(innerHeight, bounds.bottom) + 1) return false;
+        }
+      }
+      return element.scrollWidth <= element.clientWidth + 1;
+    }), 'Every visible header number fits its cell and viewport without clipping').toBe(true);
+  };
 
   const expectCursor = async (ms: number) => {
     await Promise.all([
@@ -245,7 +383,21 @@ test('historical arrows retain seconds while execution steps preserve exact tied
     await clock.fill(new Date(ms).toISOString().slice(11, 23));
     await expectCursor(ms);
   };
+  const geometry = () => root.locator('.study-readout, [data-study-chart]').evaluateAll(elements => elements.map(element => {
+    const { y, height } = element.getBoundingClientRect();
+    return { y, height };
+  }));
+  const expectSteadyGeometry = async () => {
+    const current = await geometry();
+    expect(current).toHaveLength(2);
+    for (let index = 0; index < current.length; index++) {
+      expect(Math.abs(current[index]!.y - uniqueGeometry[index]!.y), 'Execution ties do not move the readout or price chart').toBeLessThanOrEqual(0.5);
+      expect(Math.abs(current[index]!.height - uniqueGeometry[index]!.height), 'Execution ties do not resize the readout or price chart').toBeLessThanOrEqual(0.5);
+    }
+  };
   const expectTies = async () => {
+    await expectMixedHeader();
+    await expectSteadyGeometry();
     await expect(tiedRows).toHaveCount(tiedTrades.length);
     expect(await tiedRows.evaluateAll(rows => rows.map(row => ({
       side: row.getAttribute('data-side'),
@@ -255,7 +407,12 @@ test('historical arrows retain seconds while execution steps preserve exact tied
   };
 
   await setClock(tiedMs - 1);
+  await expect(execution.getByText('LAST CROSSED FILL', { exact: true })).toBeVisible();
+  const uniqueGeometry: { y: number; height: number }[] = await geometry();
+  expect(uniqueGeometry).toHaveLength(2);
+  for (const bounds of uniqueGeometry) expect(bounds.height).toBeGreaterThan(0);
   await expect(tiedRows).toHaveCount(0);
+  await expect(execution.locator('time')).not.toHaveAttribute('datetime', '2026-11-17T04:08:13.950Z');
   await play.click();
   await expect(root.getByRole('button', { name: 'Pause historical study', exact: true })).toBeVisible();
   await next.click();
@@ -264,6 +421,7 @@ test('historical arrows retain seconds while execution steps preserve exact tied
   await expectTies();
   await next.click();
   await expectCursor(after);
+  await expectSteadyGeometry();
   await previous.click();
   await expectCursor(tiedMs);
   await expectTies();
@@ -271,7 +429,10 @@ test('historical arrows retain seconds while execution steps preserve exact tied
   await previous.click();
   await page.clock.runFor(1000);
   await expectCursor(before);
+  await expect(execution.getByText('LAST CROSSED FILL', { exact: true })).toBeVisible();
+  await expectSteadyGeometry();
   await expect(tiedRows).toHaveCount(0);
+  await expect(execution.locator('time')).toHaveAttribute('datetime', new Date(before).toISOString());
   await next.click();
   await expectCursor(tiedMs);
   await expectTies();
@@ -297,6 +458,46 @@ test('historical arrows retain seconds while execution steps preserve exact tied
   await expectCursor(tiedMs);
   await expectTies();
 
+  // Inspect real text bounds and computed colors, not just matching class names.
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 834, height: 390 }]) {
+    await page.setViewportSize(viewport);
+    await expectMixedHeader();
+    await expectUnclippedHeader();
+    await noRootOverflow(page);
+    if (viewport.width === 390) {
+      const cells = await root.locator('.study-readout > div').evaluateAll(elements => elements.map(element => {
+        const { x, y, width } = element.getBoundingClientRect();
+        return { x, y, width };
+      }));
+      expect(cells).toHaveLength(4);
+      expect(Math.abs(cells[2]!.y - cells[3]!.y), 'Sampled touch and execution evidence share a compact row').toBeLessThanOrEqual(0.5);
+      expect(cells[3]!.x).toBeGreaterThanOrEqual(cells[2]!.x + cells[2]!.width - 0.5);
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setClock(day(4, 8, 40) + 612);
+  await expectNeutralGroup();
+  await expect(execution.getByText('Buy 0 BTC', { exact: true })).toBeVisible();
+  await expect(execution.getByText('Sell 6.16114 BTC', { exact: true })).toBeVisible();
+  await expect(execution).toContainText('21 fills · 04:08:40.612 UTC');
+
+  for (const side of ['buy', 'sell'] as const) {
+    const unique = market.trades.find((trade, row, trades) => trade[0] > tiedMs && trade[1] === side
+      && trades[row - 1]?.[0] !== trade[0] && trades[row + 1]?.[0] !== trade[0])!;
+    expect(unique, `A unique ${side} execution is retained`).toBeDefined();
+    await setClock(unique[0]);
+    await expect(execution.getByText('LAST CROSSED FILL', { exact: true })).toBeVisible();
+    await expect(execution.locator('strong')).toHaveText(`${unique[2]} USDT · ${unique[3]} BTC`);
+    await expect(execution).toContainText(`${side.toUpperCase()} · ${new Date(unique[0]).toISOString().slice(11, 23)} UTC`);
+    const sideColor = await root.locator(`.study-readout-item .study-${side}`).first()
+      .evaluate(element => getComputedStyle(element).color);
+    expect(sideColor).not.toBe(neutral);
+    await expect(execution.locator('strong')).toHaveCSS('color', sideColor);
+    await expect(execution.getByText('Latest timestamp group', { exact: true })).toHaveCount(0);
+  }
+  await setClock(tiedMs);
+  await expectMixedHeader();
+
   // The first book sample need not exist one millisecond into the window.
   await clock.fill(new Date(first + 1).toISOString().slice(11, 23));
   await expect(timeline).toHaveValue(String(first + 1));
@@ -306,6 +507,10 @@ test('historical arrows retain seconds while execution steps preserve exact tied
   await timeline.press('ArrowLeft');
   await expectCursor(first);
   await expect(previous).toBeDisabled();
+  await expect(execution.getByText('No crossed fills in window', { exact: true })).toBeVisible();
+  await expect(execution.locator('strong')).toHaveText('—');
+  await expect(execution.locator('strong')).toHaveCSS('color', neutral);
+  await expect(execution.locator('time')).toHaveCount(0);
   await setClock(last - 1);
   await timeline.press('ArrowRight');
   await expectCursor(last);

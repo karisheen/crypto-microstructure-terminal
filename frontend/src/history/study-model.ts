@@ -100,6 +100,43 @@ function text(value: bigint, places = PLACES): string {
   return `${negative ? '-' : ''}${whole}${fraction ? `.${fraction}` : ''}`;
 }
 
+export type LatestExecution =
+  | { readonly kind: 'print'; readonly print: StudyTrade }
+  | { readonly kind: 'group'; readonly timeMs: number; readonly count: number;
+      readonly buy: string; readonly sell: string; readonly vwap: string };
+
+// Eight significant digits, truncated using the same bounded exact decimal scale.
+// Scientific notation keeps unusually large or small prices compact, not zero.
+function compactPrice(value: bigint): string {
+  const digits = value.toString();
+  const exponent = digits.length - PLACES - 1;
+  const significant = digits.slice(0, 8).replace(/0+$/, '');
+  if (exponent < -4 || exponent >= 8) {
+    return `${significant[0]}${significant.length > 1 ? `.${significant.slice(1)}` : ''}e${exponent}`;
+  }
+  const quantum = 10n ** BigInt(Math.max(0, digits.length - 8));
+  return text(value / quantum * quantum);
+}
+
+/** Only inspect the latest timestamp in an already admitted, ordered prefix. */
+export function latestExecution(trades: readonly StudyTrade[]): LatestExecution | null {
+  const last = trades[trades.length - 1];
+  if (!last) return null;
+  if (trades[trades.length - 2]?.[0] !== last[0]) return { kind: 'print', print: last };
+  let buy = 0n, sell = 0n, notional = 0n, count = 0;
+  for (let index = trades.length - 1; index >= 0; index--) {
+    const [timeMs, side, price, size] = trades[index]!;
+    if (timeMs !== last[0]) break;
+    const amount = decimal(size, true);
+    if (side === 'buy') buy += amount;
+    else sell += amount;
+    notional += decimal(price, true) * amount;
+    count++;
+  }
+  return { kind: 'group', timeMs: last[0], count, buy: text(buy), sell: text(sell),
+    vwap: compactPrice(notional / (buy + sell)) };
+}
+
 function levels(value: unknown, side: 'bid' | 'ask'): readonly StudyLevel[] {
   const rows = array(value);
   if (rows.length < 1 || rows.length > 20) throw new TypeError('Study book must contain 1–20 levels per side.');

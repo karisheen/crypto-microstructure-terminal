@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseStudy, studyAt, STUDY_END_MS, STUDY_REVISION, STUDY_START_MS } from './history/study-model.ts';
+import { latestExecution, parseStudy, studyAt, STUDY_END_MS, STUDY_REVISION, STUDY_START_MS } from './history/study-model.ts';
 import { createStudyClock, rebaseStudyClock, studyClockAt, studyClockFrame } from './history/study-clock.ts';
 
 for (const hz of [60, 120, 144]) {
@@ -247,6 +247,71 @@ test('sparse native samples are not interpolated, even when bars and books are a
   assert.equal(last.flow.length, 1);
   assert.equal(last.flow[0]!.cumulative, '-2');
   assert.equal(last.flow[0]!.timeMs, STUDY_START_MS + 239_000);
+});
+
+test('latest mixed timestamp group is permutation invariant without reordering or revealing future fills', () => {
+  const timeMs = Date.UTC(2026, 10, 17, 4, 8, 13, 950);
+  const tied: MutableTrade[] = [
+    [timeMs, 'sell', '64930', '0.01232'],
+    [timeMs, 'buy', '64931', '0.02802'],
+  ];
+  const expected = { kind: 'group', timeMs, count: 2, buy: '0.02802', sell: '0.01232', vwap: '64930.694' };
+  let flow: unknown;
+  for (const rows of [tied, [...tied].reverse()]) {
+    const input = source();
+    input.markets[0]!.trades = [
+      [timeMs - 1, 'buy', '64929', '0.1'],
+      ...rows,
+      [timeMs + 1, 'sell', '1', '999'],
+      [timeMs + 1, 'buy', '999999', '999'],
+    ];
+    const market = parse(input).markets[0]!;
+    const before = studyAt(market, timeMs - 1);
+    assert.deepEqual(latestExecution(before.trades), { kind: 'print', print: market.trades[0] });
+    const at = studyAt(market, timeMs);
+    assert.deepEqual(latestExecution(at.trades), expected);
+    assert.deepEqual(at.trades.slice(1), rows);
+    if (flow) assert.deepEqual(at.flow, flow);
+    flow = at.flow;
+    studyAt(market, timeMs + 1);
+    assert.deepEqual(latestExecution(studyAt(market, timeMs).trades), expected);
+    assert.equal(latestExecution(studyAt(market, timeMs - 2).trades), null);
+    assert.deepEqual(market.trades, input.markets[0]!.trades);
+  }
+});
+
+test('same-side timestamp groups retain exact sizes, with no invented final print or rounded zero price', () => {
+  const timeMs = STUDY_START_MS + 1000;
+  const input = source();
+  const rows: MutableTrade[] = [
+    [timeMs, 'buy', '100.000000000000000001', '0.100000000000000001'],
+    [timeMs, 'buy', '100.000000000000000001', '0.000000000000000002'],
+    [timeMs, 'buy', '100.000000000000000001', '0.000000000000000003'],
+  ];
+  for (const order of [rows, [...rows].reverse(), [rows[1]!, rows[2]!, rows[0]!]]) {
+    input.markets[0]!.trades = order;
+    assert.deepEqual(latestExecution(studyAt(parse(input).markets[0]!, timeMs).trades), {
+      kind: 'group', timeMs, count: 3, buy: '0.100000000000000006', sell: '0', vwap: '100',
+    });
+  }
+  const tiny = `0.${'0'.repeat(39)}1`;
+  input.markets[0]!.trades = [[timeMs, 'sell', tiny, tiny], [timeMs, 'sell', tiny, tiny]];
+  assert.deepEqual(latestExecution(studyAt(parse(input).markets[0]!, timeMs).trades), {
+    kind: 'group', timeMs, count: 2, buy: '0', sell: `0.${'0'.repeat(39)}2`, vwap: '1e-40',
+  });
+});
+
+test('latest unique execution preserves its exact side, price and size, and absence remains unavailable', () => {
+  const input = fixture();
+  const market = parse(input).markets[0]!;
+  assert.equal(latestExecution(studyAt(market, STUDY_START_MS).trades), null);
+  assert.deepEqual(latestExecution(studyAt(market, STUDY_START_MS + 1900).trades), {
+    kind: 'print', print: market.trades[2],
+  });
+  assert.deepEqual(latestExecution(studyAt(market, STUDY_END_MS).trades), {
+    kind: 'print', print: market.trades[3],
+  });
+  assert.equal(latestExecution(studyAt(parse(source()).markets[0]!, STUDY_END_MS).trades), null);
 });
 
 test('invalid time bounds, decimals, ranges, ordering and non-book identities reject the whole extract', () => {

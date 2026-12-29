@@ -5,7 +5,6 @@ import { exactPlotScale } from '../price-series';
 import { addExact, groupFlow } from './flow-bins';
 import { STUDY_START_MS } from './study-model';
 import type { StudyLevel, StudyView } from './study-model';
-import './study-flow.css';
 
 type Props = { view: StudyView };
 type PlotPointer = { clientX: number; currentTarget: SVGSVGElement };
@@ -39,7 +38,7 @@ export function StudyFlow({ view }: Props) {
   const flow = useMemo(() => groupFlow(view.flow, seconds), [view.flow, seconds]);
   const { plot, width, height } = usePlotSize(flow.length > 0);
   const [selection, setSelection] = useState<{ market: StudyView['market']; timeMs: number } | null>(null);
-  const [hover, setHover] = useState<number | null>(null);
+  const [hover, setHover] = useState<{ market: StudyView['market']; flow: typeof flow; index: number } | null>(null);
   const points = useMemo(() => {
     if (!flow.length) return null;
     const magnitude = depthMaximum(flow.map(point => absExact(point.cumulative))) ?? '0';
@@ -63,10 +62,21 @@ export function StudyFlow({ view }: Props) {
     const sell = flow.reduce((total, point) => addExact(total, point.sell), '0');
     return { bars, segments, magnitude, deltaMaximum, start, end, zero, amplitude, histogramBase, histogramHeight, buy, sell };
   }, [flow, view.atMs, width, height, seconds]);
-  const active = selection?.market === view.market ? flow.findIndex(point => point.timeMs === selection.timeMs) : -1;
-  const selected = hover ?? (active >= 0 ? active : null);
+  const active = selection?.market === view.market && selection.timeMs <= view.atMs
+    ? flow.findIndex(point => point.timeMs <= selection.timeMs && selection.timeMs < point.timeMs + seconds * 1000) : -1;
+  const selected = hover?.market === view.market && hover.flow === flow ? hover.index : active >= 0 ? active : null;
   const inspect = selected === null ? null : flow[selected] ?? null;
   const latest = view.flow.at(-1);
+  const totalLabel = `Extract-wide observed signed total since ${clock(STUDY_START_MS)} UTC`;
+  function preview(index: number | null) {
+    setHover(previous => index === null ? null
+      : previous?.market === view.market && previous.flow === flow && previous.index === index
+        ? previous : { market: view.market, flow, index });
+  }
+  function select(index: number) {
+    setHover(null);
+    setSelection({ market: view.market, timeMs: Math.min(view.atMs, flow[index]!.timeMs + seconds * 1000 - 1) });
+  }
   function indexAt(event: PlotPointer): number | null {
     if (!points) return null;
     const rect = event.currentTarget.getBoundingClientRect();
@@ -80,27 +90,28 @@ export function StudyFlow({ view }: Props) {
     return distance <= 18 ? nearest : null;
   }
   function onKey(event: KeyboardEvent<SVGSVGElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') { setHover(null); setSelection(null); return; }
     if (!flow.length || event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
-    const index = selected ?? (event.key === 'ArrowLeft' ? flow.length : -1);
+    const index = active >= 0 ? active : event.key === 'ArrowLeft' ? flow.length : -1;
     const next = Math.max(0, Math.min(flow.length - 1, index + (event.key === 'ArrowLeft' ? -1 : 1)));
-    setHover(null); setSelection({ market: view.market, timeMs: flow[next]!.timeMs });
+    select(next);
   }
   return <section className="study-analytic study-flow" aria-label="Crossed fill cumulative delta">
-    <header className="study-analytic-head"><div><strong>Crossed flow</strong><span>cumulative · base units</span></div><div className="study-flow-period" role="group" aria-label="Crossed-flow bucket width">
-      <button type="button" aria-pressed={seconds === 5} onClick={() => { setSeconds(5); setHover(null); setSelection(null); }}>5s</button>
-      <button type="button" aria-pressed={seconds === 1} onClick={() => { setSeconds(1); setHover(null); setSelection(null); }}>1s</button>
+    <header className="study-analytic-head"><div><strong>Crossed flow</strong><span>Observed signed total · base units</span></div><div className="study-flow-period" role="group" aria-label="Crossed-flow bucket width">
+      <button type="button" aria-pressed={seconds === 5} onClick={() => { setSeconds(5); setHover(null); }}>5s</button>
+      <button type="button" aria-pressed={seconds === 1} onClick={() => { setSeconds(1); setHover(null); }}>1s</button>
     </div></header>
     <div className="study-analytic-metrics" aria-live="off">
-      <span>Σ Δ <b className={latest && compareDepth(latest.cumulative, '0') < 0 ? 'study-negative' : 'study-positive'} title={latest?.cumulative}>{latest ? signed(latest.cumulative) : '—'}</b></span>
+      <span title={totalLabel}>Σ Δ <b className={latest && compareDepth(latest.cumulative, '0') < 0 ? 'study-negative' : 'study-positive'} title={latest?.cumulative}>{latest ? signed(latest.cumulative) : '—'}</b></span>
       <span>BUY <b className="study-positive" title={points?.buy}>{points?.buy ?? '—'}</b></span>
       <span>SELL <b className="study-negative" title={points?.sell}>{points?.sell ?? '—'}</b></span>
     </div>
     {points ? <div className="study-analytic-chart">
-      <svg ref={plot} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`Crossed fill cumulative delta in observed ${seconds}-second buckets through ${clock(view.atMs)} UTC; arrow keys inspect observed buckets`} tabIndex={0}
-        onPointerMove={event => setHover(indexAt(event))} onPointerLeave={() => setHover(null)}
-        onClick={event => { const index = indexAt(event); if (index !== null) setSelection({ market: view.market, timeMs: flow[index]!.timeMs }); }} onKeyDown={onKey}>
+      <svg ref={plot} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`${totalLabel}; observed ${seconds}-second buckets through ${clock(view.atMs)} UTC; gaps remain unjoined, not segmented CVD; arrow keys inspect observed buckets`} tabIndex={0}
+        onPointerMove={event => preview(indexAt(event))} onPointerLeave={() => setHover(null)} onBlur={() => setHover(null)}
+        onClick={event => { const index = indexAt(event); if (index !== null) select(index); }} onKeyDown={onKey}>
         <line className="study-gridline" x1="78" x2={width - 16} y1={points.zero} y2={points.zero} />
         <line className="study-gridline" x1="78" x2={width - 16} y1={points.histogramBase} y2={points.histogramBase} />
         <text className="study-axis-label" x="73" y={points.zero - points.amplitude + 4} textAnchor="end">+{points.magnitude}</text>
@@ -121,9 +132,12 @@ export function StudyFlow({ view }: Props) {
           </g>;
         })}
         <defs><clipPath id={`${clipId}-positive`}><rect x="78" y="0" width={width - 94} height={points.zero} /></clipPath><clipPath id={`${clipId}-negative`}><rect x="78" y={points.zero} width={width - 94} height={points.amplitude + 2} /></clipPath></defs>
-        {points.bars.map(bar => <rect key={bar.point.timeMs} className={compareDepth(bar.point.delta, '0') < 0 ? 'study-flow-bar study-sell-bar' : 'study-flow-bar study-buy-bar'}
-          x={bar.x - (seconds === 5 ? 2.6 : 1.5)} y={compareDepth(bar.point.delta, '0') < 0 ? points.histogramBase : points.histogramBase - bar.histogram}
-          width={seconds === 5 ? 5.2 : 3} height={bar.histogram}><title>{`${clock(bar.point.timeMs)} UTC · Δ ${bar.point.delta} · max |Δ| ${points.deltaMaximum}`}</title></rect>)}
+        {points.bars.map(bar => {
+          const title = `${clock(bar.point.timeMs)} UTC · Δ ${bar.point.delta} · max |Δ| ${points.deltaMaximum} · ${totalLabel}: ${bar.point.cumulative}`;
+          return <rect key={bar.point.timeMs} className={compareDepth(bar.point.delta, '0') < 0 ? 'study-flow-bar study-sell-bar' : 'study-flow-bar study-buy-bar'}
+            x={bar.x - (seconds === 5 ? 2.6 : 1.5)} y={compareDepth(bar.point.delta, '0') < 0 ? points.histogramBase : points.histogramBase - bar.histogram}
+            width={seconds === 5 ? 5.2 : 3} height={bar.histogram}><title>{title}</title></rect>;
+        })}
         <line className="study-gridline" x1="78" x2={width - 16} y1={points.histogramBase} y2={points.histogramBase} />
         {[0, .5, 1].map(fraction => {
           const time = points.start + (points.end - points.start) * fraction;
@@ -136,8 +150,11 @@ export function StudyFlow({ view }: Props) {
       </svg>
     </div> : <p className="study-analytic-empty">No crossed fills observed through this cursor in the extract.</p>}
     <div className="study-analytic-inspection" aria-live="polite">
-      {inspect ? <><span>{clock(inspect.timeMs)}–{clock(inspect.timeMs + seconds * 1000)} UTC</span><span>Δ <b title={inspect.delta}>{signed(inspect.delta)}</b></span><span>Σ <b title={inspect.cumulative}>{signed(inspect.cumulative)}</b></span><span>B <b title={inspect.buy}>{inspect.buy}</b> / S <b title={inspect.sell}>{inspect.sell}</b></span></>
-        : <span>{latest ? `Last crossed second ${clock(latest.timeMs)} UTC · hover or click to inspect ${seconds}s bins` : 'Only observed crossed fills are plotted'}</span>}
+      <div className="study-flow-inspection-values">
+        {inspect ? <><span>{clock(inspect.timeMs)}–{clock(inspect.timeMs + seconds * 1000)} UTC</span><span>Δ <b title={inspect.delta}>{signed(inspect.delta)}</b></span><span>Observed Σ <b title={inspect.cumulative}>{signed(inspect.cumulative)}</b></span><span>B <b title={inspect.buy}>{inspect.buy}</b> / S <b title={inspect.sell}>{inspect.sell}</b></span></>
+          : <span>{latest ? `Last crossed second ${clock(latest.timeMs)} UTC · hover or click to inspect ${seconds}s bins` : 'Only observed crossed fills are plotted'}</span>}
+      </div>
+      <span className="study-flow-extract-anchor">{totalLabel}</span>
     </div>
   </section>;
 }
@@ -154,7 +171,7 @@ function stepPoints(levels: readonly LiquidityPoint[]): string {
 /** Cumulative size at each actual sampled L2 price; only observed price levels jump. */
 export function StudyLiquidity({ view }: Props) {
   const [selection, setSelection] = useState<{ market: StudyView['market']; book: StudyView['book']; side: string; price: string } | null>(null);
-  const [hover, setHover] = useState<number | null>(null);
+  const [hover, setHover] = useState<{ market: StudyView['market']; book: StudyView['book']; index: number } | null>(null);
   const book = view.book;
   const { plot, width, height } = usePlotSize(book !== null);
   const chart = useMemo(() => {
@@ -183,8 +200,13 @@ export function StudyLiquidity({ view }: Props) {
   }, [book, view.bidTotal, view.askTotal, width, height]);
   const active = selection?.market === view.market && selection.book === book && chart
     ? chart.all.findIndex(point => point.side === selection.side && point.level[0] === selection.price) : -1;
-  const selected = hover ?? (active >= 0 ? active : null);
+  const selected = hover?.market === view.market && hover.book === book ? hover.index : active >= 0 ? active : null;
   const inspect = selected === null ? null : chart?.all[selected] ?? null;
+  function preview(index: number | null) {
+    setHover(previous => index === null ? null
+      : previous?.market === view.market && previous.book === book && previous.index === index
+        ? previous : { market: view.market, book, index });
+  }
   function indexAt(event: PlotPointer): number | null {
     if (!chart) return null;
     const rect = event.currentTarget.getBoundingClientRect();
@@ -195,10 +217,11 @@ export function StudyLiquidity({ view }: Props) {
     return distance <= 18 ? nearest : null;
   }
   function onKey(event: KeyboardEvent<SVGSVGElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') { setHover(null); setSelection(null); return; }
     if (!chart || event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
-    const index = selected ?? (event.key === 'ArrowLeft' ? chart.all.length : -1);
+    const index = active >= 0 ? active : event.key === 'ArrowLeft' ? chart.all.length : -1;
     const next = Math.max(0, Math.min(chart.all.length - 1, index + (event.key === 'ArrowLeft' ? -1 : 1)));
     const point = chart.all[next]!;
     setHover(null); setSelection({ market: view.market, book, side: point.side, price: point.level[0] });
@@ -210,8 +233,8 @@ export function StudyLiquidity({ view }: Props) {
       <span>BLOCK <b>{book?.[1] ?? '—'}</b></span></div>
     {chart ? <div className="study-analytic-chart"><svg ref={plot} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img"
       aria-label={`Cumulative sizes at sampled book prices, block ${book![1]}; arrow keys inspect levels`} tabIndex={0}
-      onPointerMove={event => setHover(indexAt(event))} onPointerLeave={() => setHover(null)}
-      onClick={event => { const index = indexAt(event); if (index !== null) { const point = chart.all[index]!; setSelection({ market: view.market, book, side: point.side, price: point.level[0] }); } }} onKeyDown={onKey}>
+      onPointerMove={event => preview(indexAt(event))} onPointerLeave={() => setHover(null)} onBlur={() => setHover(null)}
+      onClick={event => { const index = indexAt(event); if (index !== null) { const point = chart.all[index]!; setHover(null); setSelection({ market: view.market, book, side: point.side, price: point.level[0] }); } }} onKeyDown={onKey}>
       <line className="study-gridline" x1="78" x2={width - 16} y1={chart.top} y2={chart.top} />
       <line className="study-gridline" x1="78" x2={width - 16} y1={(chart.top + chart.baseline) / 2} y2={(chart.top + chart.baseline) / 2} />
       <line className="study-gridline" x1="78" x2={width - 16} y1={chart.baseline} y2={chart.baseline} />
