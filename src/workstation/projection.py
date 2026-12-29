@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Iterable
 
 from .adapter_catalog import create_adapter
 from .adapters.base import Adapter
-from .book import Book, BookCheckpoint, BookReducer, ReducerState
+from .book import Book, BookCheckpoint, BookReducer, ReducerState, Reduction
 from .events import Control, EventEnvelope, Gap, RawFrame, SegmentId, StreamId
 from .ingestion import decode_frame, make_snapshot_reducer, normalize_events
 from .quality import SourceMode
@@ -85,8 +85,19 @@ class RecordingProjection:
         self._checkpoint_cache: dict[StreamId, BookCheckpoint] = {}
         self._state_fragments: dict[StreamId, tuple[bytes, bytes]] = {}
         self._state_fragment_bytes = 0
+        self._last_reduction: Reduction | None = None
         for spec in streams:
             self.register_stream(spec)
+
+    @property
+    def last_reduction(self) -> Reduction | None:
+        """Last apply's immutable reducer result, before normalized retention.
+
+        Empty deliveries and source-change announcements have no reduction.
+        A recovery result is a rejection, even when its events retain inputs.
+        This observation is not persisted projection state.
+        """
+        return self._last_reduction
 
     def register_stream(self, spec: "StreamSpec") -> None:
         if spec.stream_id in self.specs:
@@ -163,6 +174,7 @@ class RecordingProjection:
         decoded: bool = False,
         recorded_events: tuple[EventEnvelope, ...] | None = None,
     ) -> tuple[EventEnvelope, ...]:
+        self._last_reduction = None
         if not events:
             return ()
         first = events[0]
@@ -180,6 +192,7 @@ class RecordingProjection:
             if len(events) == 1 and isinstance(first.payload, Gap)
             else reducer.apply(events)
         )
+        self._last_reduction = reduction
         return normalize_events(
             events,
             reduction.events,

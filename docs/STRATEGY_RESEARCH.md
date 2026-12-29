@@ -111,6 +111,223 @@ The offline research runner does not drive that funded ledger: its observations 
 
 **Advance only if:** The benefit persists under disclosed stress assumptions. Any portfolio-return claim requires a sequential funded policy with explicit entry, exit, sizing, overlapping-signal, and exposure rules.
 
+## Native BTC depth qualification — offline `native-depth-v1`
+
+This is a separate data-qualification study, not an additional S1–S6 strategy
+runner. Use [the offline qualification CLI](REPLAY.md#offline-native-depth-qualification)
+on one completed local capture at a time. Its JSON receipt and `study` describe
+source identity, coverage, exclusions and supported feature/label examples; they
+do not fit a forecast, simulate trades or establish a signal. No capture results
+or split dates are recorded here. The shared experiment protocol below still
+applies.
+
+**Scope and assumptions.** Keep one native BTC instrument, venue, quantity unit
+and metadata version per comparison; do not pool spot and perpetual economics.
+The selected book/trades pair must share the same pinned descriptor, including
+lexical Decimal precision: numerically equal lot sizes with different stored
+scales can imply different price rules and are not interchangeable.
+Pinned metadata describes the instrument, not permission to trade it, entitlement
+to a feed, or authorization to change recording/providers. Displayed aggregate
+depth is not hidden liquidity, participant identity or a record of individual
+placements/cancellations. Delivered nonhistory trade counts measure this feed's
+accepted activity, not necessarily exchange order counts. Normalized verified
+replay retains source quality and aggregation limits; it is not raw-decoder parity.
+Synthetic/demo evidence is checked across all deliveries contributing to the
+study clock, including unrelated streams that can close a label. Such evidence
+prevents native eligibility even when the selected BTC streams appear native;
+absence of these markers is not source authentication.
+
+**Time and sample support (implemented).** Process complete atomic deliveries in
+replay order, including empty deliveries, using the receive-monotonic high-water
+frontier of one recorded clock. Do not sort by exchange time, receive ordinal or
+wall time. Ties share a frontier; bins are closed-left/open-right. After each
+boundary, the first **admitted book or nonhistory trade** anchors the run at
+`t0`; empty, unrelated or excluded deliveries do not anchor it. Candidate origins
+are `t0 + k * 60s` for integers `k >= 1`, counted only when the frontier reaches
+them. Empty and unrelated deliveries can advance closure in an existing run,
+but do not refresh either channel.
+
+At grid cutoff `c`, use the last admitted book with observation time strictly
+less than `c`; require `c - observation_time < 5s`. Close the cutoff before
+admitting any delivery at `c`, including all tied deliveries. Each minute uses
+61 endpoints and 60 returns. Clock changes, source loss/reset and invalid books
+break continuity before new evidence is admitted; no book or tape observation
+survives a boundary. Within the same clock, cutoffs already reached by the
+boundary frontier close first; a clock change supplies no comparable elapsed
+interval.
+
+Admission also requires the book's original receive time to equal the replay
+high-water mark. A lagged book is excluded and causes a boundary, not retimed
+into a fresh observation. Otherwise admitted late-delivered nonhistory prints
+still count at their delivery frontier, not their older source timestamp.
+Trade admission requires successful reduction of the complete transaction;
+retained normalized input is not proof of acceptance. Duplicate,
+sequence-rejected, reducer-rejected and subscription-history prints are excluded.
+Each print must also satisfy the pinned instrument's native price and size
+rules, including significant-digit precision and lot alignment. Invalid prices
+or sizes never supply tape evidence or native eligibility.
+The tape requirement is at least one admitted trade within the current segment
+before the window's closing cutoff, not one trade per second or per minute.
+Once tape has been observed, a later zero-trade minute can be supported; this
+does not prove that every exchange trade was captured.
+
+The first origin always lacks the strict-before endpoint at `t0`: its baseline
+is excluded even if data arrive exactly at the anchor. Its label needs another
+full minute. With otherwise continuous support, the earliest supported origin
+is `t0 + 120s`, recognized only at `t0 + 180s`. The last reached origin remains
+pending until its next minute closes; a boundary instead interrupts its label.
+A trailing partial minute creates no extra origin, and a run shorter than 60s
+has no candidates. Never extrapolate, smooth, invent timestamps or stitch runs
+or sessions together.
+
+**Read the support counts before promoting anything.** For each session let
+`C = candidate_origins` and `S = fully_supported_origins`. The report accounts for
+`C = completed_origins + interrupted_origins + pending_origins`, with at most
+one pending origin. Completed means its label minute closed, not that the pair
+was supported. `excluded_origins = C - S` includes interrupted and pending
+origins. `paired_coverage = S / C` when `C > 0`, otherwise `null` (unavailable),
+not zero or a passing ratio. All reached warm-up and tail origins stay in `C`.
+Independent exclusion counts use this same denominator and can overlap; their
+sum is not the excluded-origin count. Baseline quality is assessed for every
+reached origin, but `label_missing_book`, `label_stale_book` and
+`label_missing_tape` are **full-label-only** counters: they are assessed only
+when the entire label minute closes. They do not count observed partial-label
+failures in interrupted or pending labels. Those origins remain in `C` and in
+the interruption/incomplete-label counts, not in the label-quality counts.
+A zero label-quality count therefore does not establish that unfinished labels
+had valid observed endpoints.
+
+| Report evidence | Interpretation and audit action |
+| --- | --- |
+| `baseline_missing_book`, `label_missing_book` | At least one required grid endpoint is absent, including the first anchor endpoint. Label counts cover completed labels only. Obtain uninterrupted supported history; do not substitute a zero return. |
+| `baseline_stale_book`, `label_stale_book` | An observed book fails the strict age limit at an endpoint. Label counts cover completed labels only. Inspect admitted cadence and lagged-book boundaries; a retained projection is not a fresh sample. |
+| `baseline_missing_tape`, `label_missing_tape` | No admitted trade has been seen in the segment before that cutoff. Label counts cover completed labels only. Check channel coverage and trade exclusions, not just raw print counts. |
+| `baseline_missing_band` | The final baseline book lacks two-sided 1 bp reach or has zero total depth in that band. More time does not create missing depth; inspect available native coverage. |
+| `interrupted`, `incomplete_label` | A boundary interrupted a reached origin, or the last origin is still pending. `incomplete_label = interrupted_origins + pending_origins`; no future label is inferred. |
+
+Book observations count admitted deliveries, including identical books;
+`changed_states` counts changes between consecutive admitted books within a run,
+not the first state of each run. Each band's `covered` count uses
+`book_observations` as its denominator; it is not paired-origin coverage.
+Maximum observed reach is not a claim of continuous coverage. A `null` feature,
+label or example is unavailable, not zero. Sparse CLI `counts` omit zero-valued
+counters; do not confuse that omission with a missing numerical study value.
+Retain failed/fenced sessions as audit outcomes rather than silently dropping
+them. Receipt hashes and pinned source declarations establish recorded identity
+and integrity checks, not source authentication; see the CLI result flags in
+[REPLAY.md](REPLAY.md#offline-native-depth-qualification).
+
+**Features and target (implemented).** For origin `o`, write `p(c)` for the
+eligible strict-before midpoint at cutoff `c`, and use natural logarithms.
+Baseline variance is
+`sum(log(p(o-60s+j*1s) / p(o-60s+(j-1)*1s))**2, j=1..60)`;
+label variance is
+`sum(log(p(o+j*1s) / p(o+(j-1)*1s))**2, j=1..60)`.
+They share the endpoint seed `p(o)`, never a return. Neither is a directional
+return or annualized volatility. Baseline trades count eligible nonhistory
+trade events whose delivery frontier falls in `[o-60s,o)`, not delivery batches.
+A batch containing three admitted prints contributes three; excluded prints
+contribute none. A delivery exactly at `o` belongs to the following minute.
+
+The other baseline features are final spread in bps and final fully covered
+1 bp snapshot imbalance
+`(bid_depth - ask_depth) / (bid_depth + ask_depth)`, using the book strictly
+before `o`. All price endpoints require freshness, but the baseline band
+requirement applies to that final snapshot, not every grid point; the label
+does not require band coverage. Feature and label ranges are separate in the
+report. Its single supported example and possibly unsupported `pending_baseline`
+are diagnostics, not a full sample export.
+
+Audit two-sided reach and coverage at 1, 2, 5 and 100 bp; only the fully covered
+1 bp band defines this experiment. For consecutive eligible books, compare old
+resting absolute-price quantities with new displayed quantities inside the
+**same band around the new midpoint**, requiring both old and new book extents
+to cover its outer limits. This residual removes mechanical band movement:
+unchanged absolute-price depth under a shifted reference must give zero.
+It is not event OFI and does not identify replenishment or order intent.
+
+The implemented residual is the **signed net quantity**
+`r = (new_bid_depth - old_bid_depth) - (new_ask_depth - old_ask_depth)`
+in that common 1 bp band. Candidate pairs are consecutive admitted book
+observations within a run, including unchanged states. Supported pairs require
+common-band coverage and an old-book age strictly below five seconds;
+`missing_band_pairs` and `stale_pairs` are independent, possibly overlapping
+counts. `zero_pairs` counts supported pairs with `r == 0`, which can also result
+from equal bid and ask changes; it is not evidence that a mechanical-shift
+control was run or that both sides were unchanged. The report exposes aggregate
+signed and absolute sums over supported pairs only. It does **not** expose
+per-origin residual features, separate side-change squares or a residual
+variance estimator.
+
+**Prespecified next-minute comparison (not implemented by the qualifier).**
+After the support gate below, fit a simple linear regression of
+`log(next_minute_variance + 1e-16)` on the four baseline features and an intercept
+using training data only; standardize predictors with training statistics.
+For fitted log prediction `eta`, use `h = max(exp(eta), 1e-16)`. Freeze the fitting
+and any rank-deficiency handling before validation. Compare with the identical
+model plus just one feature: the prior-minute sum of squared bid and ask residual
+depth changes divided by the 60-second duration. Require all residual pairs to
+be eligible in that window. Use exactly the same paired origins, preprocessing,
+target and estimator for both models; report additional sample loss from this
+requirement. This proposed side-wise squared-change feature is not the square
+of the implemented signed net residual, nor recoverable from its aggregate
+signed/absolute sums; it needs separate per-window computation and eligibility
+accounting before fitting. The qualifier does not implement that computation,
+matched-model sampling, fitting or controls. No feature/band/horizon search on
+the test set.
+
+Controls are the unchanged-depth mechanical-shift zero check, the baseline-only
+ablation, and a training-only within-session time-shifted residual negative
+control with nonoverlapping feature/label windows. Inspect support and outcomes
+by session and recorded source mode; do not interpret feed cadence or aggregation
+differences as economic improvement. A control failure stops promotion.
+
+**Stopping and promotion gate (proposed, not enforced by the CLI).**
+The qualifier enforces the timing and admission rules above, but does not assign
+splits, purge/embargo samples, evaluate these support thresholds, fit models,
+score predictions or construct uncertainty intervals. `study_eligible=true`
+means only native eligibility plus at least one supported pair.
+- Freeze manifest/receipt identities into chronological, disjoint sets with at
+  least **3 training / 2 validation / 3 test independent UTC days**. Keep sessions
+  separate, all sessions of one day in one set, and do not count overlapping
+  captures as independent evidence. Use recorded wall provenance only to assign
+  UTC days, never to reconstruct elapsed time. Uncertain day attribution stops
+  splitting. Purge feature/label windows crossing a split and embargo at least
+  120 seconds around each boundary; adjacent windows must not contaminate splits.
+- Require **at least 90% candidate paired coverage and 30 nonoverlapping
+  next-minute label origins per session**. Let `M` be the supported matched
+  origins after adding residual-feature eligibility; require `C > 0`,
+  `M / C >= 0.90` and `M >= 30`, retaining the original anchored denominator
+  including cold-start/tail exclusions. The current report supplies `S`, not
+  `M`; `M <= S`, so baseline support alone cannot pass this gate. Shared feature
+  history still induces dependence. If any required support or controls fail,
+  stop at data audit: no testing, alpha or forecast claim.
+- Freeze both models after train/validation and evaluate the untouched test once.
+  Score paired QLIKE `y_score / h - log(y_score / h) - 1`, where
+  `y_score = max(y, 1e-16)` and `h` is the floored prediction above. The observed
+  label floor is for scoring only; report label/prediction floor counts and never
+  replace missing labels. Require **at least 2% lower held-out mean paired
+  QLIKE loss**, relative to the baseline, and a **session-block 95% interval
+  lower bound above zero** for the paired loss reduction. Resample whole sessions
+  (group same-day sessions together), not individual origins; freeze the interval
+  procedure before opening test outcomes. Zero baseline loss cannot demonstrate
+  the required relative improvement. A failed gate is rejected or inconclusive,
+  not an invitation to retune on the same test.
+- Passing is evidence for this narrow variance-forecast comparison only, not
+  causality, execution profitability, live readiness or permission to trade.
+
+**Literature limits.** [Cont, Kukanov and Stoikov, arXiv:1011.6402, §2](https://arxiv.org/html/1011.6402v3#S2)
+defines best-quote event OFI and relates it to **contemporaneous** price changes;
+that does not validate a next-minute forecast or turn snapshot residuals into
+event OFI. [Ramachandran, arXiv:2611.24028v1, §7](https://arxiv.org/html/2611.24028v1#S7)
+uses Binance aggregated-trade activity and, for the book analysis, roughly
+30-second perpetual snapshots at **1–5% depth**, with distinct aggregation,
+sampling-noise and seasonality treatment. Its empirical mechanism evidence is
+not a demonstrated trading strategy or participant-level causal identification.
+This 1 bp receive-time audit neither replicates those deep bands nor estimates
+roughness, Hawkes kernels or market-maker learning; 100 bp coverage alone would
+not supply the paper's full depth or time support.
+
 ## Shared experiment protocol
 
 1. **Freeze the question:** Record the experiment ID, instrument/venue, hypothesis, feature definitions, decision clock, candidate thresholds/horizons, and success/rejection criteria before inspecting held-out outcomes.

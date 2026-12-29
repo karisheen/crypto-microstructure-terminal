@@ -52,6 +52,110 @@ observer state or diagnostic cursor/clock fields. A successful explicit seek
 (including zero/reset) rebuilds the prefix and clears the fence; pause, speed
 changes and a failed rebuild do not.
 
+## Offline native-depth qualification
+
+From the repository root with its Python 3.13 environment, run:
+
+```sh
+python -m tools.qualify_depth CAPTURE
+```
+
+Replace `CAPTURE` with the path to one completed local capture. This offline
+command verifies the capture and audits normalized replay; JSON goes to stdout.
+The implemented selection is one matching book/trades pair for the pinned
+default-namespace Hyperliquid native BTC perpetual, with supported metadata,
+WebSocket transport and `ws_snapshot` source mode; it is not a generic
+cross-venue qualifier. The selected streams must have matching pinned
+descriptors, including lexical Decimal precision; numerically equal lot sizes
+with different stored scales can impose different native price rules.
+Inspect the receipt identity, source/coverage evidence
+and `study` together, including exclusions and missing support. Retain the actual
+receipt and source revision for comparisons; do not infer identities from this
+example. No real run or result is claimed here.
+
+Interpret the result before attempting any research:
+- `status="failed"` is a command/verification/audit failure, with nonzero exit
+  status and no partial study. Resolve the capture or invocation failure first.
+- `status="fenced"` also exits nonzero. The diagnostic study may be present, but
+  loss, source or admission evidence prevents native eligibility. Inspect
+  `counts` and `loss_boundaries`; do not promote apparently supported examples
+  from a fenced receipt.
+- `status="audited"` exits zero, not a passed support gate. Synthetic identities
+  can be audited while `synthetic_machinery_only=true` and
+  `native_capture_eligible=false`. Synthetic detection uses recorded identity
+  markers and demo/synthetic source declarations across all clock-contributing
+  deliveries, including unrelated streams that can close a study label. Native
+  BTC declarations alone cannot override that evidence. This is not independent
+  source authentication.
+- `native_capture_eligible` requires no synthetic marker or audit fence and at
+  least one admitted book and nonhistory trade. `study_eligible` additionally
+  requires at least one fully supported paired origin; neither flag enforces
+  the proposed 90%/30-origin support gate. Inspect admission counts when native
+  eligibility is false, and candidate/exclusion accounting when study
+  eligibility is false. More elapsed capture time alone cannot repair invalid
+  provenance, missing channels or insufficient band reach.
+- `research_qualified` is always false. There is no model fit or held-out result.
+
+The receipt hashes identify manifest bytes and recorded revision/provenance
+declarations; verification checks stored integrity and consistency, not who
+produced the capture or whether its declared source is genuine. Pinned metadata
+and a lack of synthetic markers do not authenticate a native feed.
+
+**Verified normalized replay is not raw replay.** Capture verification checks
+stored evidence and normalized reconstruction still validates reducers.
+Qualification does not re-decode every raw frame and compare its exact normalized
+batch: that is the separate raw replay path described below. Neither path
+upgrades recorded source quality, fills missing history or proves authenticity.
+Instrument metadata identifies native units/economics; it is not feed access,
+trading permission, credentials or authorization to start a recorder.
+
+The `native-depth-v1` study reports bounded coverage/eligibility diagnostics,
+including observed versus changed books, two-sided band reach, residual-depth
+support and at most one supported baseline/realized-label example. It is not a
+complete training dataset. It uses atomic-delivery receive-monotonic frontier
+time, not playback speed or exchange time. Every delivery advances that frontier,
+including unrelated deliveries; only the first **admitted book or trade** after
+a boundary anchors a run. Empty or unrelated deliveries can close cutoffs in an
+existing run, but cannot start one or refresh a book or tape.
+
+A book whose original receive time is behind the replay high-water mark is
+excluded (`book_receive_behind_frontier_exclusions`) and breaks continuity; it
+is never retimed to extend freshness. This is not a blanket exclusion of
+late-delivered prints: otherwise admitted nonhistory trades count in their
+delivery-frontier bin even when their original receive time is older.
+Admission requires successful reduction of the complete transaction; retained
+normalized input alone does not prove acceptance. Duplicate, sequence-rejected,
+reducer-rejected and subscription-history prints do not count. Each trade must
+satisfy the pinned instrument's native price and size rules, including
+significant-digit precision and lot alignment; invalid prices or sizes never
+supply tape evidence or native eligibility.
+
+The baseline trade feature counts eligible nonhistory trade events, not
+delivery batches: all admitted prints in a batch count individually. For origin
+`o`, include prints whose delivery frontier falls in `[o-60s,o)`; a delivery
+exactly at `o` belongs to the following minute.
+
+Clock/source boundaries clear both channels. Origins are anchor +60s, +120s,
+and so on as the frontier reaches them. The first origin lacks the strict-before
+price at the anchor and is excluded; the final reached origin has a pending
+label and is also not eligible. A boundary interrupts an unfinished label.
+`pending_baseline` is diagnostic, not a supported pair. Candidate counts retain
+these exclusions; no extrapolation closes an unfinished tail. Label-quality
+counters (`label_missing_book`, `label_stale_book`, `label_missing_tape`) cover
+completed labels only, not observed partial-label failures in interrupted or
+pending labels. Those unfinished origins remain in the candidate denominator
+and interruption/incomplete-label counts; zero label-quality exclusions do not
+certify their observed endpoints. See the linked method for count identities,
+timing rules and actionable missing-support reasons.
+
+See [the study method and stopping gate](STRATEGY_RESEARCH.md#native-btc-depth-qualification--offline-native-depth-v1)
+for the one-minute feature/label contract, mechanical-shift controls, sample-loss
+accounting and prespecified held-out comparison. The qualifier performs no
+fitting, trade simulation or causal inference, and does not launch or persist a
+normal Research attempt. It changes no provider, authentication, recording,
+server or live execution configuration. Existing replay, research and recorder
+protocols remain authoritative.
+
 ## One reconstruction implementation
 
 Live ingestion and raw replay call the same `ingestion.decode_frame` and
