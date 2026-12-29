@@ -335,8 +335,10 @@ permissions; there is no automatic deployment.
   empties and teardown succeeds. Failure evidence includes the backend log,
   `test-results/` and the Playwright receipt if one was produced, not backend state.
 - The required `offline` aggregate always runs, fails if any dependency did not
-  succeed, downloads every `chromium-coverage-*` artifact and verifies with
-  `tools/chromium-report.mjs` that the shards partition the discovered tests.
+  succeed and downloads the original `chromium-coverage-*` archives, failing
+  on a digest mismatch. Each required archive must contain only its expected
+  `discovery.json` or `report.json`. The runner reads that member directly
+  before `tools/chromium-report.mjs` verifies the exact discovery partition.
 
 Browser discovery has a **220-test minimum floor**, not a fixed current total.
 Preserve exactly the three live-only case identities named in
