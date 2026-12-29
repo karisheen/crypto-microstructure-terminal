@@ -476,6 +476,8 @@ test('zero admission and a generation rewind revoke old history without automati
   await discover(page, 'Event docket');
   const window = await readWindow(page, admitted);
   await exactSelection(page, 0, window.expected[0].event);
+  await docket(page).getByRole('button', { name: 'Bookmark selected event', exact: true }).click();
+  await expect(docket(page).getByTestId('event-bookmark')).toHaveCount(1);
   // Leave a distinct read-only draft behind as well as a selected envelope.
   // Neither may require a reset gesture after the native generation changes.
   await docket(page).getByRole('textbox', { name: 'Start delivery', exact: true }).fill('9');
@@ -485,12 +487,14 @@ test('zero admission and a generation rewind revoke old history without automati
   const reset = await seek(page, '0');
   expect(reset.session_id).toBe(initial.session_id);
   expect(reset.generation).not.toBe(admitted.generation);
+  await expect(docket(page).getByTestId('event-bookmark')).toHaveCount(0);
   await expect(queryStatus(page)).toHaveAttribute('data-state', 'unavailable');
   await expect(rows(page)).toHaveCount(0);
   await expect(docket(page).getByRole('region', { name: 'Selected event envelope', exact: true })).toHaveCount(0);
   await expect(docket(page).getByRole('button', { name: 'Read event window', exact: true })).toBeDisabled();
   expect(ledgers.get(page)!.history).toHaveLength(count);
   const current = await seek(page, '16');
+  await expect(docket(page).getByTestId('event-bookmark')).toHaveCount(0);
   await expect(queryStatus(page)).toHaveAttribute('data-state', 'idle');
   await expect(rows(page)).toHaveCount(0);
   await expect(docket(page).getByRole('region', { name: 'Selected event envelope', exact: true })).toHaveCount(0);
@@ -594,6 +598,71 @@ test('a genuine native history generation error is not reported as empty and exp
   expect(ledgers.get(page)!.writes).toEqual(writes);
 });
 
+test('a genuine history rejection revokes bookmarks and fences retained rows until explicit recovery', async ({ page }) => {
+  const obsolete = await admittedDemo(page);
+  const current = await seek(page, '16');
+  expect(current.generation).not.toBe(obsolete.generation);
+  const initial = await readWindow(page, current, '1', '2');
+  await exactSelection(page, 0, initial.expected[0].event);
+  const add = docket(page).getByRole('button', { name: 'Bookmark selected event', exact: true });
+  const bookmarks = docket(page).getByRole('region', { name: 'Event bookmarks', exact: true });
+  await add.click();
+  await expect(bookmarks.getByTestId('event-bookmark')).toHaveCount(1);
+  await expect(bookmarks.getByRole('button', { name: /^Stage bookmarked delivery / })).toBeEnabled();
+
+  const { promise: failed, resolve: failedResponse } = Promise.withResolvers<number>();
+  await trackedRoute(page, '**/api/v1/history?*', async route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('start_delivery') === '1') {
+      await route.continue();
+      return;
+    }
+    // Preserve the real first singleton, then forward the backend's actual
+    // obsolete-generation rejection while the current admitted frame remains.
+    url.searchParams.set('generation', obsolete.generation);
+    const response = await route.fetch({ url: url.toString() });
+    failedResponse(response.status());
+    await route.fulfill({ response });
+  }, { times: 2 });
+  const ledger = ledgers.get(page)!;
+  const reads = ledger.history.length;
+  const writes = [...ledger.writes];
+  const seekDraft = await seekInput(page).inputValue();
+  await startWindow(page, '1', '2');
+  expect(await failed).toBe(409);
+  await expect(queryStatus(page)).toHaveAttribute('data-state', 'error');
+  await expect(queryStatus(page)).toContainText('last examined D1 · complete through D1.');
+  await expect(bookmarks.getByTestId('event-bookmark')).toHaveCount(0);
+  await expect(bookmarks.getByRole('button', { name: /^Stage bookmarked delivery / })).toHaveCount(0);
+  await exactSelection(page, 0, initial.expected[0].event);
+  const stage = docket(page).getByRole('button', { name: 'Stage delivery for seek', exact: true });
+  await expect(stage).toBeDisabled();
+  await expect(add).toBeDisabled();
+  for (const name of ['Start delivery', 'End delivery']) {
+    await expect(docket(page).getByRole('textbox', { name, exact: true })).toBeEnabled();
+  }
+  await expect(docket(page).getByLabel('Event limit', { exact: true })).toBeEnabled();
+  await expect(docket(page).getByRole('button', { name: 'Read event window', exact: true })).toBeEnabled();
+  await docket(page).getByRole('button', { name: 'Close event docket', exact: true }).click();
+  await discover(page, 'Event docket');
+  await expect(stage).toBeDisabled();
+  await expect(add).toBeDisabled();
+  await expect(bookmarks.getByTestId('event-bookmark')).toHaveCount(0);
+  await expect(seekInput(page)).toHaveValue(seekDraft);
+  await unchangedOwner(page, current);
+  expect(ledger.history).toHaveLength(reads + 2);
+  expect(ledger.writes).toEqual(writes);
+
+  const recovered = await readWindow(page, current, '1', '2');
+  await exactSelection(page, 0, recovered.expected[0].event);
+  await expect(stage).toBeEnabled();
+  await expect(add).toBeEnabled();
+  await add.click();
+  await expect(bookmarks.getByTestId('event-bookmark')).toHaveCount(1);
+  expect(ledger.history).toHaveLength(reads + 4);
+  expect(ledger.writes).toEqual(writes);
+});
+
 test('contextual lenses retain exact evidence and staging hands off to one explicit seek owner', async ({ page }) => {
   const frame = await admittedDemo(page);
   const window = await readWindow(page, frame);
@@ -641,14 +710,128 @@ test('contextual lenses retain exact evidence and staging hands off to one expli
   await unchangedOwner(page, committed);
 });
 
+test('two exact demo bookmarks survive filters and window reads, stage only, then expire on seek', async ({ page }) => {
+  const frame = await admittedDemo(page);
+  const window = await readWindow(page, frame);
+  const ledger = ledgers.get(page)!;
+  const writes = [...ledger.writes];
+  const reads = ledger.history.length;
+  const gap = window.expected.findIndex(item => 'affected_streams' in item.event.payload);
+  const trade = window.expected.findIndex(item => 'trade_id' in item.event.payload);
+  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(trade).toBeGreaterThanOrEqual(0);
+  const chosen = [window.expected[gap], window.expected[trade]];
+  const bookmarks = docket(page).getByRole('region', { name: 'Event bookmarks', exact: true });
+  for (const index of [gap, trade]) {
+    await exactSelection(page, index, window.expected[index].event, true);
+    const add = docket(page).getByRole('button', { name: 'Bookmark selected event', exact: true });
+    await add.focus();
+    await add.press('Enter');
+    await expect(add).toBeDisabled();
+  }
+  await expect(bookmarks.getByTestId('event-bookmark')).toHaveCount(2);
+  for (const [index, expected] of chosen.entries()) {
+    const pin = bookmarks.getByRole('article', { name: `Bookmark ${index + 1}`, exact: true });
+    await pin.getByText('Exact bookmarked event envelope', { exact: true }).click();
+    expect(JSON.parse(await pin.getByTestId('exact-bookmarked-envelope').innerText())).toEqual(expected.event);
+    await expect(pin).toContainText(expected.event.clock_id);
+    await expect(pin).toContainText(String(expected.event.receive_mono_ns));
+    await expect(pin).toContainText(String(expected.event.instrument_metadata_version));
+    await expect(pin).toContainText('Read completion is not market completeness');
+    await pin.getByText('Exact bookmarked event envelope', { exact: true }).click();
+  }
+  await expect(bookmarks).toContainText('Native boundary evidence');
+  await docket(page).getByLabel('Filter events', { exact: true }).selectOption('Trade');
+  await expect(bookmarks.getByRole('article', { name: 'Bookmark 1', exact: true })).toContainText('Outside current event filter');
+  await expect(bookmarks.getByTestId('event-bookmark')).toHaveCount(2);
+  expect(ledger.history).toHaveLength(reads);
+  expect(ledger.writes).toEqual(writes);
+  await unchangedOwner(page, frame);
+  await docket(page).getByLabel('Filter events', { exact: true }).selectOption('all');
+  await readWindow(page, frame, '13', '16');
+  await expect(rows(page)).toHaveCount(0);
+  await expect(bookmarks.getByTestId('event-bookmark')).toHaveCount(2);
+  for (const pin of await bookmarks.getByTestId('event-bookmark').all()) {
+    await expect(pin).toContainText('Outside the currently retained read window');
+  }
+  const tradePin = bookmarks.getByRole('article', { name: 'Bookmark 2', exact: true });
+  expect(BigInt(chosen[1].delivery)).toBeGreaterThan(1n);
+  const beforeReread = ledger.history.length;
+  await startWindow(page, '1', '16', '1');
+  await expect(queryStatus(page)).toHaveAttribute('data-state', 'incomplete');
+  await expect(queryStatus(page)).toContainText('last examined D1');
+  expect(ledger.history).toHaveLength(beforeReread + 1);
+  await expect(tradePin).toContainText('Not retained by the current read: requested delivery was not examined.');
+  await expect(tradePin).not.toContainText('Outside the currently retained read window');
+  await expect(bookmarks.getByTestId('event-bookmark')).toHaveCount(2);
+  await readWindow(page, frame, chosen[1].delivery, chosen[1].delivery);
+  await expect(tradePin).not.toContainText('Not retained by the current read');
+  await expect(tradePin).not.toContainText('Outside the currently retained read window');
+  await page.setViewportSize({ width: 320, height: 844 });
+  const stage = bookmarks.getByRole('button', { name: `Stage bookmarked delivery ${chosen[0].delivery}`, exact: true });
+  await stage.scrollIntoViewIfNeeded();
+  await expect(stage).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const finalReads = ledger.history.length;
+  await stage.focus();
+  await stage.press('Enter');
+  await expect(seekInput(page)).toHaveValue(chosen[0].delivery);
+  await expect(seekInput(page)).toBeFocused();
+  expect(ledger.history).toHaveLength(finalReads);
+  expect(ledger.writes).toEqual(writes);
+  await unchangedOwner(page, frame);
+  const committed = await commitSeek(page, chosen[0].delivery);
+  expect(committed.generation).not.toBe(frame.generation);
+  await expect(bookmarks.getByTestId('event-bookmark')).toHaveCount(0);
+  expect(ledger.history).toHaveLength(finalReads);
+  expect(ledger.writes.slice(writes.length).map(item => item.path)).toEqual(['/api/v1/replay']);
+});
+
+test('a partial actual demo window keeps unknown coverage when bookmarked and clears explicitly', async ({ page }) => {
+  const frame = await admittedDemo(page);
+  const ledger = ledgers.get(page)!;
+  const writes = [...ledger.writes];
+  const first = ledger.history.length;
+  await startWindow(page, '1', '16', '1');
+  await expect(queryStatus(page)).toHaveAttribute('data-state', 'incomplete');
+  expect(ledger.history).toHaveLength(first + 1);
+  const response = await ledger.history[first].request.response();
+  expect(response?.ok()).toBe(true);
+  const actual = await response!.json() as History;
+  await exactSelection(page, 0, actual.events[0], true);
+  await docket(page).getByRole('button', { name: 'Bookmark selected event', exact: true }).click();
+  const bookmarks = docket(page).getByRole('region', { name: 'Event bookmarks', exact: true });
+  const pin = bookmarks.getByRole('article', { name: 'Bookmark 1', exact: true });
+  await expect(pin).toContainText('partial read');
+  await expect(pin).toContainText('Market / analytical coverage');
+  await pin.getByText('Exact bookmark attribution and coverage', { exact: true }).click();
+  const attribution = pin.locator('details').filter({ has: page.getByText('Exact bookmark attribution and coverage', { exact: true }) });
+  expect(JSON.parse(await attribution.locator('pre').innerText())).toMatchObject({
+    response: { generation: actual.generation, cursor: actual.cursor, truncated: actual.truncated },
+    window_complete: false, singleton_complete: !actual.truncated,
+    delivery_attributed_by_singleton: '1', last_examined_delivery: '1',
+  });
+  await pin.getByRole('button', { name: 'Remove bookmark 1', exact: true }).click();
+  await expect(bookmarks.getByTestId('event-bookmark')).toHaveCount(0);
+  await docket(page).getByRole('button', { name: 'Bookmark selected event', exact: true }).click();
+  await bookmarks.getByRole('button', { name: 'Clear bookmarks', exact: true }).click();
+  await expect(bookmarks.getByTestId('event-bookmark')).toHaveCount(0);
+  expect(ledger.history).toHaveLength(first + 1);
+  expect(ledger.writes).toEqual(writes);
+  await unchangedOwner(page, frame);
+});
+
 test('independent document teardown closes only its confirmed owner and leaves the other docket usable', async ({ page, context, request }) => {
   const first = await admittedDemo(page);
   const firstWindow = await readWindow(page, first);
   await exactSelection(page, 0, firstWindow.expected[0].event);
+  await docket(page).getByRole('button', { name: 'Bookmark selected event', exact: true }).click();
+  await expect(docket(page).getByTestId('event-bookmark')).toHaveCount(1);
   const ledger = ledgers.get(page)!;
   const other = await context.newPage();
   observe(other, ledger);
   const second = await admittedDemo(other);
+  await expect(docket(other).getByTestId('event-bookmark')).toHaveCount(0);
   expect(second.session_id).not.toBe(first.session_id);
   expect(ledger.creates.size).toBe(2);
   const secondWrites = ledger.writes.filter(item => item.page === other);

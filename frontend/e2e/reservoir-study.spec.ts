@@ -36,12 +36,12 @@ async function temporalEvidence(page: Page, cursor: number, symbol = 'BTC') {
   await expect(chart).toHaveAttribute('data-candle-count', String(closed.length));
   const lastClosed = closed.at(-1)!;
   await expect(chart).toHaveAttribute('data-last-closed-end', new Date(lastClosed[0] + 60_000).toISOString());
-  for (const item of source.markets) {
+  await Promise.all(source.markets.map(async item => {
     const latest = item.candles.filter(bar => bar[0] + 60_000 <= cursor).at(-1);
     const time = root.getByRole('button', { name: `Select ${item.symbol} perpetual` }).locator('time[datetime]');
     if (latest) await expect(time).toHaveAttribute('datetime', new Date(latest[0] + 60_000).toISOString());
     else await expect(time).toHaveCount(0);
-  }
+  }));
   const sampled = root.getByRole('region', { name: 'Sampled L2' });
   await expect(sampled).toBeVisible();
   const book = market.books.filter(item => item[0] <= cursor).at(-1);
@@ -180,6 +180,143 @@ test('licensed historical study is offline, bounded, inspectable and responsive 
   await expect(timeline).toHaveValue(String(initial));
   await expect(root.getByRole('button', { name: 'Select BTC perpetual' })).toHaveAttribute('aria-pressed', 'true');
   await expect(root.getByRole('button', { name: 'Play historical study' })).toBeVisible();
+  expect(await storage(page)).toEqual(stored);
+  expect(apiRequests).toEqual([]);
+  expect(websockets).toEqual([]);
+  expect(await sessions(api)).toEqual([]);
+});
+
+test('historical arrows retain seconds while execution steps preserve exact tied timestamps and pause', async ({ display }) => {
+  const { page: terminal, api } = display;
+  await terminal.close();
+  await expect.poll(() => sessions(api)).toEqual([]);
+  const page = await terminal.context().newPage();
+  const apiRequests: string[] = [], websockets: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/')) apiRequests.push(`${request.method()} ${url.pathname}`);
+  });
+  page.on('websocket', socket => websockets.push(socket.url()));
+  await page.goto('/?study=reservoir');
+
+  const root = page.getByTestId('reservoir-study');
+  const timeline = root.getByRole('slider', { name: 'Historical time' });
+  const play = root.getByRole('button', { name: 'Play historical study', exact: true });
+  const previous = root.getByRole('button', { name: 'Previous execution', exact: true });
+  const next = root.getByRole('button', { name: 'Next execution', exact: true });
+  await expect(root).toBeVisible();
+  await expect(timeline).toHaveValue(String(initial));
+  await expect(root.locator('[data-study-chart]')).toBeVisible();
+  // Mount the lazy React workspace before controlling browser scheduling.
+  // Execution controls, not clock manipulation, must stop playback.
+  const now = new Date('2026-11-17T04:09:31Z');
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 1000));
+  await root.locator('summary').filter({ hasText: /^Set time$/ }).click();
+  const clock = root.getByLabel('Historical clock', { exact: true });
+  const stored = await storage(page);
+  const market = source.markets.find(item => item.symbol === 'BTC')!;
+  const tied = market.trades.find((trade, index, trades) =>
+    trade[0] > initial && trade[0] < last - 1000 && trade[0] % 1000 !== 0
+    && index > 0 && trades[index - 1]![0] < trade[0] && trades[index + 1]?.[0] === trade[0]
+  );
+  expect(tied, 'Licensed BTC extract includes a subsecond tied execution group').toBeDefined();
+  const tiedMs = tied![0];
+  const times = [...new Set(market.trades.map(trade => trade[0]))];
+  const index = times.indexOf(tiedMs);
+  const before = times[index - 1]!;
+  const after = times[index + 1]!;
+  expect(before).toBeLessThan(tiedMs);
+  expect(after).toBeGreaterThan(tiedMs);
+  const tiedRows = root.getByRole('region', { name: 'Crossed executions' }).locator(`tr[data-trade-ms="${tiedMs}"]`);
+  const tiedTrades = market.trades.filter(trade => trade[0] === tiedMs);
+
+  const expectCursor = async (ms: number) => {
+    await Promise.all([
+      expect(timeline).toHaveValue(String(ms)),
+      expect(clock).toHaveJSProperty('valueAsNumber', ms - day(0, 0)),
+      expect(root.getByTestId('study-playhead')).toHaveText(new Date(ms).toISOString().slice(11, 23)),
+      expect(play).toBeVisible(),
+      expect(root.getByRole('button', { name: 'Pause historical study', exact: true })).toHaveCount(0),
+      temporalEvidence(page, ms),
+    ]);
+  };
+  const setClock = async (ms: number) => {
+    await clock.fill(new Date(ms).toISOString().slice(11, 23));
+    await expectCursor(ms);
+  };
+  const expectTies = async () => {
+    await expect(tiedRows).toHaveCount(tiedTrades.length);
+    expect(await tiedRows.evaluateAll(rows => rows.map(row => ({
+      side: row.getAttribute('data-side'),
+      price: row.querySelectorAll('td')[1]?.textContent,
+      size: row.querySelectorAll('td')[2]?.textContent,
+    })))).toEqual([...tiedTrades].reverse().map(trade => ({ side: trade[1], price: trade[2], size: trade[3] })));
+  };
+
+  await setClock(tiedMs - 1);
+  await expect(tiedRows).toHaveCount(0);
+  await play.click();
+  await expect(root.getByRole('button', { name: 'Pause historical study', exact: true })).toBeVisible();
+  await next.click();
+  await page.clock.runFor(1000);
+  await expectCursor(tiedMs);
+  await expectTies();
+  await next.click();
+  await expectCursor(after);
+  await previous.click();
+  await expectCursor(tiedMs);
+  await expectTies();
+  await play.click();
+  await previous.click();
+  await page.clock.runFor(1000);
+  await expectCursor(before);
+  await expect(tiedRows).toHaveCount(0);
+  await next.click();
+  await expectCursor(tiedMs);
+  await expectTies();
+
+  // Repeated keydowns model a held key; each repeat keeps the fractional cursor
+  // rather than rounding to a second or also applying the native 1ms step.
+  await timeline.focus();
+  try {
+    for (let repeat = 1; repeat <= 3; repeat++) {
+      await page.keyboard.down('ArrowLeft');
+      await expectCursor(tiedMs - repeat * 1000);
+    }
+  } finally { await page.keyboard.up('ArrowLeft'); }
+  try {
+    for (let repeat = 1; repeat <= 3; repeat++) {
+      await page.keyboard.down('ArrowRight');
+      await expectCursor(tiedMs - (3 - repeat) * 1000);
+    }
+  } finally { await page.keyboard.up('ArrowRight'); }
+  await timeline.press('ArrowDown');
+  await expectCursor(tiedMs - 1000);
+  await timeline.press('ArrowUp');
+  await expectCursor(tiedMs);
+  await expectTies();
+
+  // The first book sample need not exist one millisecond into the window.
+  await clock.fill(new Date(first + 1).toISOString().slice(11, 23));
+  await expect(timeline).toHaveValue(String(first + 1));
+  await expect(clock).toHaveJSProperty('valueAsNumber', first + 1 - day(0, 0));
+  await timeline.press('ArrowLeft');
+  await expectCursor(first);
+  await timeline.press('ArrowLeft');
+  await expectCursor(first);
+  await expect(previous).toBeDisabled();
+  await setClock(last - 1);
+  await timeline.press('ArrowRight');
+  await expectCursor(last);
+  await timeline.press('ArrowRight');
+  await expectCursor(last);
+  await expect(next).toBeDisabled();
+  await timeline.press('Home');
+  await expectCursor(first);
+  await timeline.press('End');
+  await expectCursor(last);
+
   expect(await storage(page)).toEqual(stored);
   expect(apiRequests).toEqual([]);
   expect(websockets).toEqual([]);

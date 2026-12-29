@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Frame, GroupedLadder, Instrument, LadderInput, VisualGrid, VisualizationAck, VisualizationInput } from './api';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Frame, GroupedLadder, Instrument, LadderInput, Source, VisualGrid, VisualizationAck, VisualizationInput } from './api';
 import type { ChartCursor, ChartMode, ChartRange, ChartRowViewport } from './market-charts-model';
 import { observedPriceAdmission } from './market-charts-model';
 import { chartTimeZoneLabel } from './chart-time';
@@ -15,7 +15,11 @@ import { milliseconds } from './format';
 import { LiquidityLandscape, liquidityAdmission, liquidityInspectorCursor } from './LiquidityLandscape';
 import type { LiquidityCell } from './LiquidityLandscape';
 import { traderReason } from './terminal-incident';
+import { LabBoundary } from './lab/LabBoundary';
 import './liquidity-landscape.css';
+import './lab/entry.css';
+
+const NativeLab = lazy(() => import('./lab/NativeLab').then(module => ({ default: module.NativeLab })));
 
 export interface ChartPaneProps {
   id: string;
@@ -60,6 +64,10 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [landscapeOpen, setLandscapeOpen] = useState(false);
+  const [flowSnapshot, setFlowSnapshot] = useState<{
+    identity: string; owner: string; mode: ChartMode; view: VisualGrid; instrument: Instrument; source: Source;
+    visualization: ChartPaneProps['visualization'];
+  } | null>(null);
   // Retain the exact selection through canvas clears and replacement draws until user navigation.
   const [landscapeInspection, setLandscapeInspection] = useState<{ identity: string; view: VisualGrid; cursor: ChartCursor } | null>(null);
   const [recenter, setRecenter] = useState(0);
@@ -69,6 +77,8 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
   const host = useRef<HTMLElement>(null);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   const landscapeTrigger = useRef<HTMLButtonElement>(null);
+  const flowTrigger = useRef<HTMLButtonElement>(null);
+  const flowReturn = useRef<typeof flowSnapshot>(null);
   const identity = frame ? `${frame.session_id}:${frame.generation}:${frame.source.mode}:${frame.source.id}:${frame.selection.instrument_id}:${clockScopeRevision}` : '';
   const [localCursor, setLocalCursor] = useState<{ identity: string; value: ChartCursor | null } | null>(null);
   const paneCursor = linked ? crosshair : localCursor?.identity === identity ? localCursor.value : null;
@@ -82,6 +92,7 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
   const clockScopeChanged = useCallback(() => {
     setLocalCursor(null);
     setPresented(null);
+    setFlowSnapshot(null);
     pendingPriceReset.current = undefined;
     onClockScopeChange();
   }, [onClockScopeChange]);
@@ -107,6 +118,39 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
     setPresented(previous => painted === null || rowViewport === null || mode === null ? null : previous?.view === painted && previous.receivedAtMs === receivedAtMs && previous.identity === identity && previous.mode === mode && previous.rowViewport.first === rowViewport.first && previous.rowViewport.count === rowViewport.count ? previous : { identity, view: painted, receivedAtMs, rowViewport, mode });
   }, [identity]);
   const displayed = presented?.identity === identity && view ? presented : null;
+  const flowOwner = useMemo(() => JSON.stringify([
+    view?.clock_id, view?.time_axis.source_identity, view?.time_axis.scope_id, instrument?.metadata_version,
+  ]), [view?.clock_id, view?.time_axis.source_identity, view?.time_axis.scope_id, instrument?.metadata_version]);
+  const flowReason = !active || !queryEnabled ? 'Pane inactive'
+    : !usable || views.chart.error ? 'Current native stream / chart unavailable'
+      : !displayed || displayed.mode !== mode ? 'Waiting for the current chart to paint'
+        : !instrument || displayed.view.generation !== frame?.generation || displayed.view.instrument_id !== frame?.selection.instrument_id || instrument.instrument_id !== displayed.view.instrument_id ? 'Presented native identity mismatch'
+          : !view || view.clock_id !== displayed.view.clock_id || view.time_axis.source_identity !== displayed.view.time_axis.source_identity || view.time_axis.scope_id !== displayed.view.time_axis.scope_id ? 'Native clock scope changed'
+            : null;
+  // Snapshot objects are immutable native responses; retain the painted object, not the next query result.
+  // A same-scope canvas resize/clear is not retirement of the retained inspection.
+  const flowCurrent = flowSnapshot && active && queryEnabled && usable && !views.chart.error && view && instrument &&
+    view.generation === frame?.generation && view.instrument_id === frame?.selection.instrument_id && instrument.instrument_id === view.instrument_id &&
+    flowSnapshot.identity === identity && flowSnapshot.owner === flowOwner && flowSnapshot.mode === mode &&
+    flowSnapshot.visualization === visualization ? flowSnapshot : null;
+  useLayoutEffect(() => {
+    if (flowSnapshot && !flowCurrent) setFlowSnapshot(null);
+  }, [flowSnapshot, flowCurrent]);
+  const closeFlow = useCallback(() => {
+    flowReturn.current = flowCurrent;
+    setFlowSnapshot(null);
+  }, [flowCurrent]);
+  useLayoutEffect(() => {
+    if (flowSnapshot || !flowReturn.current) return;
+    const previous = flowReturn.current;
+    flowReturn.current = null;
+    if (!active || !queryEnabled || !usable || previous.identity !== identity || previous.owner !== flowOwner ||
+      previous.mode !== mode || previous.visualization !== visualization) return;
+    const trigger = flowTrigger.current;
+    // Wait for the modal to leave the top layer before focusing its non-inert owner.
+    if (trigger && !trigger.disabled && trigger.getClientRects().length &&
+      !trigger.closest('[hidden],[inert],[aria-hidden="true"]') && getComputedStyle(trigger).visibility !== 'hidden') trigger.focus();
+  }, [flowSnapshot, active, queryEnabled, usable, identity, flowOwner, mode, visualization]);
   const landscapeAdmission = useMemo(() => liquidityAdmission(displayed?.view ?? null), [displayed?.view]);
   const landscapeReason = !active || !queryEnabled ? 'Pane inactive'
     : mode !== 'heatmap' || displayed?.mode !== 'heatmap' ? 'Available in the presented resting-liquidity Heatmap only'
@@ -203,7 +247,7 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
   const rangeChoice = !p.follow ? 'pinned' : explicitSpan === null ? p.rangeSeconds === 180 ? 'auto' : String(p.rangeSeconds)
     : [6, 30, 60, 180, 300, 600].find(seconds => BigInt(seconds) * 1_000_000_000n === BigInt(explicitSpan))?.toString() ?? 'custom';
   return <section ref={host} className="chart-pane" data-pane={id} data-testid={`chart-pane-${id}`} hidden={!active} aria-label={`${title} chart pane`} data-interaction-active={interactionActive} onKeyDownCapture={event => {
-    if (landscapeOpen || event.key !== 'Escape' || !settingsOpen && !inspectorOpen) return;
+    if (landscapeOpen || flowCurrent || event.key !== 'Escape' || !settingsOpen && !inspectorOpen) return;
     const target = event.target;
     const disclosure = target instanceof Element ? target.closest('details[open]') : null;
     event.preventDefault();
@@ -218,14 +262,18 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
       <select aria-label="Chart mode" value={mode} onChange={event => changeMode(event.target.value as ChartMode)}>{(id === 'flow' ? ['footprint', 'candles'] as ChartMode[] : modes).map(value => <option key={value} value={value}>{modeNames[value]}</option>)}</select>
       <select aria-label="Time bucket" title="Time bucket" value={p.bucket} onChange={event => update({ bucket: event.target.value })}>{['1000000000', '5000000000', '10000000000'].map((value, index) => <option key={value} value={value}>{[1, 5, 10][index]}s</option>)}</select>
       <select className="chart-pane-price-group" aria-label="Price aggregation" title="Price aggregation: native presentation buckets. Auto-fit resolves on initial view and Recenter price; native depth is unchanged." value={p.priceStep} onChange={event => { pendingPriceReset.current = view; const priceStep = event.target.value; update({ priceStep, priceOffset: 0 }); setRecenter(value => value + 1); }}><option value="">{view ? `Auto ${view.price_step}` : 'Auto group'}</option>{p.priceStep && !stepOptions.includes(p.priceStep) && <option value={p.priceStep}>{p.priceStep} · saved / validate</option>}{stepOptions.map(step => <option key={step}>{step}</option>)}</select>
-      <span className="chart-pane-follow" title={`${p.paused ? 'Only this view is frozen; source capture and replay continue.' : p.follow ? 'Following observed source time' : 'Pinned source-time window'}${timeLinked ? ' Chart time ranges linked; price scales and freezes remain independent.' : ''}`}>{p.paused ? 'Frozen' : p.follow ? 'Follow' : 'Pinned'}{timeLinked ? ' · Time linked' : ''}</span>
-      {mode === 'heatmap' ? <label className="chart-pane-overlay-toggle"><input type="checkbox" checked={observedPriceOverlay} onChange={event => setObservedPriceOverlay(event.target.checked)} />Observed price overlay</label> : null}
+      <span className="chart-pane-follow" title={`${p.paused ? 'Only this view is frozen; source capture and replay continue.' : p.follow ? 'Following observed source time' : 'Pinned source-time window'}${timeLinked ? ' Chart time ranges linked; price scales and freezes remain independent.' : ''}`}><span className="chart-pane-follow-state">{p.paused ? 'Frozen' : p.follow ? 'Follow' : 'Pinned'}</span>{timeLinked ? <span> · Time linked</span> : null}</span>
+      {mode === 'heatmap' ? <label className="chart-pane-overlay-toggle" title="Observed price overlay"><input type="checkbox" aria-label="Observed price overlay" checked={observedPriceOverlay} onChange={event => setObservedPriceOverlay(event.target.checked)} /><span className="chart-pane-label-full" aria-hidden="true">Observed price overlay</span><span className="chart-pane-label-compact" aria-hidden="true">Observed price</span></label> : null}
       <div className="chart-pane-actions">
-        <button aria-label="Exact measurement" aria-expanded={inspectorOpen} aria-controls={`${id}-inspector`} onClick={() => { setLandscapeInspection(null); setInspectorOpen(true); setSettingsOpen(false); setExactRequest(value => value + 1); }}>Exact measurement</button>
-        <button ref={landscapeTrigger} data-testid="liquidity-landscape-open" disabled={!!landscapeReason} title={landscapeReason ?? 'Explore only the presented native liquidity grid; chart settings and freeze stay unchanged'} aria-haspopup="dialog" aria-expanded={landscapeOpen} onClick={() => setLandscapeOpen(true)}>Liquidity landscape</button>
+        {id === 'heatmap' && <button ref={flowTrigger} className="flow-lab-trigger" disabled={!!flowReason} title={flowReason ?? 'Inspect the last painted native grid in a frozen Flow Lab; source capture continues'} aria-haspopup="dialog" aria-expanded={!!flowCurrent} onClick={() => {
+          if (flowReason || !displayed || !instrument || !frame) return;
+          setFlowSnapshot({ identity, owner: flowOwner, mode, view: displayed.view, instrument, source: frame.source, visualization });
+        }}>Flow Lab</button>}
+        <button aria-label="Exact measurement" title="Exact measurement" aria-expanded={inspectorOpen} aria-controls={`${id}-inspector`} onClick={() => { setLandscapeInspection(null); setInspectorOpen(true); setSettingsOpen(false); setExactRequest(value => value + 1); }}><span className="chart-pane-label-full" aria-hidden="true">Exact measurement</span><span className="chart-pane-label-compact" aria-hidden="true">Exact</span></button>
+        <button ref={landscapeTrigger} data-testid="liquidity-landscape-open" aria-label="Liquidity landscape" disabled={!!landscapeReason} title={landscapeReason ?? 'Explore only the presented native liquidity grid; chart settings and freeze stay unchanged'} aria-haspopup="dialog" aria-expanded={landscapeOpen} onClick={() => setLandscapeOpen(true)}><span className="chart-pane-label-full" aria-hidden="true">Liquidity landscape</span><span className="chart-pane-label-compact" aria-hidden="true">Landscape</span></button>
         <button className="chart-pane-mode" aria-label={`Link ${title} cursor`} aria-pressed={linked} onClick={onLinked} title="Link exact source time and price with other panes">Cursor</button>
-        <button data-testid="view-freeze" aria-pressed={p.paused} onClick={() => update({ paused: !p.paused })}>{p.paused ? 'Resume' : 'Freeze'}</button>
-        <button aria-label={`${maximized ? 'Restore' : 'Maximize'} ${title}`} onClick={onMaximize}>{maximized ? 'Restore' : 'Max'}</button>
+        <button className="chart-pane-freeze" data-testid="view-freeze" aria-pressed={p.paused} onClick={() => update({ paused: !p.paused })}>{p.paused ? 'Resume' : 'Freeze'}</button>
+        <button className="chart-pane-maximize" aria-label={`${maximized ? 'Restore' : 'Maximize'} ${title}`} onClick={onMaximize}>{maximized ? 'Restore' : 'Max'}</button>
         <button className="chart-pane-disclosure" ref={settingsTrigger} aria-label={`${title} settings`} aria-expanded={settingsOpen || inspectorOpen} aria-controls={inspectorOpen ? `${id}-inspector` : `${id}-settings`} onClick={() => { if (inspectorOpen) closeContext(); else setSettingsOpen(value => !value); }}>More</button>
       </div>
     </header>
@@ -273,6 +321,11 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
     {landscapeOpen && active && queryEnabled && mode === 'heatmap' && !landscapeReason && displayed && frame ? <LiquidityLandscape
       view={displayed.view} scope={identity} viewport={displayed.rowViewport} contrast={p.contrast} frozen={p.paused}
       sourceLabel={frame.source.label} synthetic={frame.source.synthetic} onClose={closeLandscape} onInspect={inspectLandscape} /> : null}
+    {flowCurrent && <LabBoundary key={flowCurrent.identity} onDismiss={closeFlow} dismissLabel="Close Flow Lab" className="flow-lab-loading">
+      <Suspense fallback={<p className="flow-lab-loading" role="status">Loading Flow Lab… <button type="button" onClick={closeFlow}>Cancel</button></p>}>
+        <NativeLab view={flowCurrent.view} instrument={flowCurrent.instrument} source={flowCurrent.source} scope={flowCurrent.identity} onClose={closeFlow} />
+      </Suspense>
+    </LabBoundary>}
     {telemetry.measurement?.error && <p className="m4-chart-error" role="alert">Chart display receipt unavailable: {traderReason(telemetry.measurement.error)}</p>}
   </section>;
 }

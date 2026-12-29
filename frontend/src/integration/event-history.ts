@@ -35,7 +35,7 @@ export interface EventSample {
   bytes: number; reason: string | null;
 }
 export type EventTransport = (query: EventSingleton, signal: AbortSignal) => Promise<EventHistoryResponse>;
-interface QueryState { data: EventSample | null; busy: boolean; error: string | null }
+interface QueryState { data: EventSample | null; busy: boolean; error: string | null; rejectedScope: EventScope | null }
 
 function decimal(value: string): bigint | null {
   return /^\d{1,19}$/.test(value) && BigInt(value) <= MAX_EVENT_DELIVERY ? BigInt(value) : null;
@@ -90,7 +90,7 @@ export class EventHistoryQuery {
   private enabled = false;
   private revision = 0;
   private flight: AbortController | null = null;
-  private state: QueryState = { data: null, busy: false, error: null };
+  private state: QueryState = { data: null, busy: false, error: null, rejectedScope: null };
   private listeners = new Set<() => void>();
   constructor(private readonly transport: EventTransport) {}
   getSnapshot = (): QueryState => this.state;
@@ -102,14 +102,21 @@ export class EventHistoryQuery {
     const movedDuringReplay = !!this.flight && !!scope && this.scope?.mode !== 'live' && scope.frontier !== this.scope?.frontier;
     this.scope = scope;
     this.enabled = enabled && !!scope && (scope.mode === 'live' || scope.highwater === scope.frontier);
+    const rejected = this.state.rejectedScope;
+    // Suspension or the same retained frame cannot undo explicit rejection.
+    const rejectedScope = rejected && scope && scope.frontier !== '0'
+      && (scope.mode === 'live' || scope.highwater === scope.frontier)
+      && (!sameEventScope(rejected, scope) || rejected.frontier !== scope.frontier || rejected.highwater !== scope.highwater)
+      ? null : rejected;
     if (invalid) this.revision++;
     if (invalid || !this.enabled || movedDuringReplay) {
       const cancelled = !!this.flight;
       this.flight?.abort();
       this.flight = null;
-      if (invalid || cancelled) this.publish({ data: invalid ? null : this.state.data, busy: false,
+      if (invalid || cancelled) this.publish({ data: invalid ? null : this.state.data, busy: false, rejectedScope,
         error: cancelled && !invalid ? 'Read cancelled. Request the fixed event window again deliberately.' : null });
     }
+    if (rejectedScope !== this.state.rejectedScope) this.publish({ ...this.state, rejectedScope });
   }
   dispose = () => { this.flight?.abort(); this.flight = null; };
   suspend = () => { this.update(this.scope, false); };
@@ -121,11 +128,12 @@ export class EventHistoryQuery {
     this.flight = controller;
     const sample: EventSample = { scope, revision, window: { ...window }, rows: [], examined: null,
       completeThrough: null, complete: false, bytes: 0, reason: null };
-    this.publish({ data: null, busy: true, error: null });
+    this.publish({ data: null, busy: true, error: null, rejectedScope: this.state.rejectedScope });
     const current = () => this.flight === controller && !controller.signal.aborted && this.enabled && this.revision === revision
       && !!this.scope && sampleIsAdmitted(sample, this.scope)
       && (scope.mode === 'live' || scope.frontier === this.scope.frontier);
     const identities = new Set<string>();
+    let rejected = false;
     try {
       for (let delivery = BigInt(window.start); delivery <= BigInt(window.end); delivery++) {
         if (!current()) return;
@@ -137,7 +145,10 @@ export class EventHistoryQuery {
         if (!current()) return;
         if (response.generation !== scope.generation || decimal(response.cursor) === null
           || BigInt(response.cursor) < delivery || BigInt(response.cursor) < BigInt(scope.frontier)
-          || (scope.mode !== 'live' && response.cursor !== scope.frontier)) throw new Error('Obsolete or unadmitted history response discarded.');
+          || (scope.mode !== 'live' && response.cursor !== scope.frontier)) {
+          rejected = true;
+          throw new Error('Obsolete or unadmitted history response discarded.');
+        }
         if (!Array.isArray(response.events) || typeof response.truncated !== 'boolean' || response.events.length > remaining) {
           throw new Error('Invalid native event response; extraction stopped.');
         }
@@ -165,11 +176,12 @@ export class EventHistoryQuery {
         sample.completeThrough = delivery.toString();
       }
       sample.complete = sample.completeThrough === window.end && !sample.reason;
-      if (current()) this.publish({ data: sample, busy: false, error: null });
+      if (current()) this.publish({ data: sample, busy: false, error: null, rejectedScope: null });
     } catch (error) {
       if (current()) {
         sample.reason = error instanceof Error ? error.message : String(error);
-        this.publish({ data: sample, busy: false, error: sample.reason });
+        this.publish({ data: sample, busy: false, error: sample.reason,
+          rejectedScope: rejected || /^HTTP 409:/.test(sample.reason) ? this.scope : this.state.rejectedScope });
       }
     } finally { if (this.flight === controller) this.flight = null; }
   }

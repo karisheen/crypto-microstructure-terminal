@@ -1,0 +1,82 @@
+.perp-lens-trigger {
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel-alt);
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.perp-lens-trigger:disabled { color: var(--text-secondary); opacity: .6; cursor: not-allowed; }
+.perp-lens {
+  box-sizing: border-box;
+  width: min(960px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: auto;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--bg-panel-alt);
+  color: var(--text-primary);
+  font: 12px / 1.35 var(--font-sans, sans-serif);
+  white-space: normal;
+  text-align: left;
+  scrollbar-width: thin;
+}
+.perp-lens::backdrop { background: rgb(0 0 0 / 65%); }
+.perp-lens header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.perp-lens h2 { margin: 3px 0; font-size: 20px; font-weight: 600; }
+.perp-lens h3 { margin: 0 auto 0 0; font-size: 12px; font-weight: 600; }
+.perp-lens p { margin: 5px 0; overflow-wrap: anywhere; }
+.perp-lens header p, .perp-lens-note, .perp-lens footer { color: var(--text-secondary); }
+.perp-lens .perp-lens-eyebrow { color: var(--accent); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; }
+.perp-lens button { border: 1px solid var(--border); border-radius: 0; padding: 5px 9px; min-height: 30px; background: var(--bg-panel); color: var(--text-primary); font: inherit; cursor: pointer; }
+.perp-lens button:hover, .perp-lens-trigger:not(:disabled):hover { background: var(--bg-hover); }
+.perp-lens button:disabled { opacity: .5; cursor: not-allowed; }
+.perp-lens :is(button, summary, [tabindex]):focus-visible, .perp-lens-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.perp-lens-status { padding: 8px 0; margin-top: 10px; border-top: 1px solid var(--border); color: var(--accent); }
+.perp-lens-status[data-state="unavailable"] { color: var(--warn); }
+.perp-lens-clocks, .perp-lens-deltas { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0 0 10px; }
+.perp-lens dt { color: var(--text-secondary); font-size: 10px; }
+.perp-lens dd { margin: 2px 0 0; overflow-wrap: anywhere; font: 11px / 1.5 var(--font-mono, monospace); font-variant-numeric: tabular-nums; }
+.perp-lens-table { overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: thin; margin-bottom: 10px; border-top: 1px solid var(--border); }
+.perp-lens table { width: 100%; border-collapse: collapse; }
+.perp-lens th, .perp-lens td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.perp-lens th { font-weight: 500; text-align: left; }
+.perp-lens thead { color: var(--text-secondary); font-size: 10px; }
+.perp-lens td { max-width: 260px; text-align: right; overflow-wrap: anywhere; font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; }
+.perp-lens-key th { color: var(--text-primary); }
+.perp-lens-bp { display: block; font: 600 16px / 1.35 var(--font-mono, monospace); font-variant-numeric: tabular-nums; }
+.perp-lens summary { cursor: pointer; }
+.perp-lens-exact { margin-top: 2px; color: var(--text-secondary); font: 10px / 1.4 var(--font-mono, monospace); }
+.perp-lens-exact summary { font-family: var(--font-sans, sans-serif); }
+.perp-lens-exact [data-perp-exact] { display: block; padding: 4px 0; overflow-wrap: anywhere; user-select: text; }
+.perp-lens-pin-clocks { margin: 4px 0; color: var(--text-secondary); font-size: 11px; }
+.perp-lens-pin-clocks strong { font-family: var(--font-mono, monospace); font-weight: 400; }
+.perp-lens-pin-clocks .perp-lens-clocks { margin-top: 8px; }
+.perp-lens-method { margin-top: 10px; color: var(--text-secondary); font-size: 11px; }
+.perp-lens-method p { max-width: 100ch; }
+.perp-lens td:last-child { color: var(--text-secondary); font: 10px / 1.5 var(--font-sans, sans-serif); text-align: left; }
+.perp-lens-note { font-size: 11px; }
+.perp-lens-comparison { margin-top: 10px; padding: 8px 0; border-block: 1px solid var(--border); }
+.perp-lens-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.perp-lens-actions button:not(:disabled):first-of-type { color: var(--accent); }
+.perp-lens-deltas { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 8px 0 0; }
+.perp-lens-deltas dd { font-size: 16px; }
+.perp-lens-deltas > div { min-width: 0; }
+.perp-lens footer { padding-top: 8px; font-size: 10px; }
+@media (min-width: 601px) and (max-height: 900px) {
+  .perp-lens { padding-block: 10px; }
+  .perp-lens th, .perp-lens td { padding-block: 4px; }
+  .perp-lens-clocks { margin-bottom: 6px; }
+  .perp-lens-status { margin-top: 6px; padding-block: 6px; }
+  .perp-lens-comparison { margin-top: 6px; padding-block: 6px; }
+}
+@media (max-width: 600px) {
+  .perp-lens { width: calc(100vw - 16px); max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); padding: 12px; }
+  .perp-lens-clocks, .perp-lens-deltas { grid-template-columns: 1fr; gap: 6px; }
+  .perp-lens table { min-width: 560px; }
+  .perp-lens th, .perp-lens td { padding: 7px; }
+}

@@ -39,6 +39,14 @@ Independent presentation; no Hydromancer or Hyperliquid endorsement.
 - **Study history.** Open the bundled Reservoir study without a provider connection,
   or replay a separately authorized recording with its original delivery evidence.
   The sampled historical study does not invent a delivery sequence.
+- **Investigate in Flow Lab.** From native **Resting**, open **Flow Lab** on the
+  last painted chart snapshot; or run `tapephase replay` and use **Flow Lab** beside
+  the historical transport. Inspect linked footprint/profile, sampled depth,
+  delta/CVD and candidate bursts. [Workflow and definitions](docs/live-display/reservoir.md#flow-lab).
+- **Compare observations, not positions.** **Perp lens** at a qualified Hyperliquid
+  default-perpetual primary compares supplied context with an explicit local pin.
+  Ordinary offline replay **Event Docket** pins compare exact event envelopes and
+  stage a delivery for an explicit seek. Neither feature records data or executes orders.
 - **Test a hypothesis.** Did the spread widen before a burst of buying, or after?
   Develop a discretionary view, then use separately authorized data to test it
   systematically under explicit cost and latency assumptions.
@@ -64,6 +72,38 @@ source timestamps, including ties. No intervening L2, receipt clock, complete
 order history, account data, mark or funding series is fabricated.
 [Open it locally](#run-the-terminal); it is neither a live feed nor native exchange
 recording replay.
+
+**Try BTC → HYPE in Flow Lab.** Run `tapephase replay`, keep BTC selected and open
+**Flow Lab**. At the default 10-second interval, select a closed bucket, inspect
+its exact prints and **Bookmark interval**; select another bucket to compare.
+Switch to **Depth map** to check which minute-stamped book samples actually exist.
+Use **Jump to interval** to pause at a closed bucket's last included instant, never
+to reveal later data. Return with **Market overview**, choose HYPE and repeat
+within its own scope:
+BTC's USDT prices and HYPE's USDC prices are not interchangeable.
+
+Native **Resting → Flow Lab** instead freezes the last painted chart at open;
+the underlying source continues. Close and reopen for a new snapshot. Native
+Flow Lab has no clock seek. Both paths label their source, clock and partial
+intervals; local bookmarks are not saved. The initial highest-volume closed
+interval and candidate ranking are retrospective, not advance alerts. Multiples
+require a closed, positive-volume, fully known-side current interval and four
+adjacent qualifying closed intervals in the same segment. Later response requires
+both the selected and immediately next intervals to qualify and close; it never
+enters candidate selection.
+Advancing playback does not repair unknown sides or gaps. Empty flow is
+unavailable, not zero; unknown-side-only flow has volume but no signed delta.
+Balanced known buys and sells can have genuine zero delta.
+
+Native depth cells represent **`[low, high)` display bins**, not individual prices
+or necessarily exchange ticks. Eligible same-bin, same-side displayed rebounds
+do not establish actual refill; Reservoir's same-price comparisons are limited
+to sparse minute samples. Missing depth is unknown, not zero, and sample-to-cutoff
+lag is not delivery latency. Source prices, sizes and exact totals remain exact;
+derived VWAP is approximate and multiples/responses are rounded for display.
+Thresholds use unrounded values. Candidate bursts, stalled response and fading
+flow describe observations, not trader identity, absorption proof or a price
+forecast. [Exact rules and limits](docs/live-display/reservoir.md#flow-lab-definitions).
 
 **Lists and refresh are explicit.** Favorites are passive exact IDs. Optional
 **Save list / Restore list / Forget list** store only a version and favorite/monitor
