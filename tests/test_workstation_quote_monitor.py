@@ -343,6 +343,9 @@ async def test_overlapping_owners_share_multiplexed_latest_quotes_without_scope_
         baseline = monitor.snapshot("left")
         assert baseline["connections"] == 1
         assert baseline["subscriptions"] == 3
+        clock_id = baseline["clock_id"]
+        assert isinstance(clock_id, str) and clock_id
+        assert monitor.snapshot("right")["clock_id"] == clock_id
         assert rows(monitor, "unknown") == []
         assert all("SOL" not in json.dumps(r) for r in rows(monitor, "right"))
 
@@ -372,12 +375,24 @@ async def test_overlapping_owners_share_multiplexed_latest_quotes_without_scope_
         empty = monitor.snapshot("left")
         assert empty["rows"] == []
         assert empty["connections"] == empty["subscriptions"] == 0
+        assert empty["clock_id"] == clock_id
         await monitor.replace("right", (btc,))
         fresh = await factory.ready()
         assert fresh is not socket
         assert row(monitor, "right")["touch"] is None
         await fresh.publish(kraken(btc, bid="98.00"))
         assert row(monitor, "right")["touch"]["bid"] == "98.00"
+        assert monitor.snapshot("right")["clock_id"] == clock_id
+        assert row(monitor, "right")["epoch"] != baseline["rows"][0]["epoch"]
+        receipt = row(monitor, "right")["touch"]["received_mono_ns"]
+
+    async with running() as (replacement, factory, _):
+        assert replacement.snapshot("right")["clock_id"] != clock_id
+        await replacement.replace("right", (btc,))
+        fresh = await factory.ready()
+        await fresh.publish(kraken(btc))
+        assert row(replacement, "right")["touch"]["received_mono_ns"] == receipt
+        assert replacement.snapshot("right")["clock_id"] != clock_id
 
 
 @pytest.mark.asyncio
@@ -454,10 +469,24 @@ async def test_quiet_market_and_heartbeats_never_refresh_receiver_age():
         await socket.publish({"channel": "heartbeat"})
         assert all(r["touch"] is None for r in rows(monitor))
         await socket.publish(kraken(btc, eth))
+        received = rows(monitor)
+        assert all(r["touch"]["received_mono_ns"] == "1000" for r in received)
+        assert (
+            received[0]["touch"]["received_wall_ns"]
+            == (received[1]["touch"]["received_wall_ns"])
+        )
         clock.now = 1_099
+        await socket.publish({"channel": "heartbeat"})
         before = rows(monitor)
         assert all(r["state"] == "current" for r in before)
         assert all(r["touch"]["age_ns"] == "99" for r in before)
+        for initial, current in zip(received, before, strict=True):
+            assert current["touch"]["received_mono_ns"] == "1000"
+            assert (
+                current["touch"]["received_wall_ns"]
+                == (initial["touch"]["received_wall_ns"])
+            )
+        assert rows(monitor) == before
         clock.now = 1_100
         await socket.publish({"channel": "heartbeat"})
         assert all(r["state"] == "stale" for r in rows(monitor))
@@ -465,6 +494,7 @@ async def test_quiet_market_and_heartbeats_never_refresh_receiver_age():
         await socket.publish(kraken(btc, bid="99.00"))
         current, quiet = rows(monitor)
         assert current["state"] == "current"
+        assert current["touch"]["received_mono_ns"] == "1100"
         assert quiet["state"] == "stale" and quiet["touch"] is None
         clock.now = 1_050
         assert rows(monitor)[0]["touch"]["age_ns"] == "0"
@@ -492,13 +522,18 @@ async def test_context_freshness_is_independent_and_never_substitutes_for_touch(
         await socket.publish(context)
         assert row(monitor)["state"] == "waiting"
         assert row(monitor)["touch"] is None
-        assert row(monitor)["context"]["mark"] == "101.00"
-        assert "index" not in row(monitor)["context"]
+        initial_context = row(monitor)["context"]
+        assert initial_context["mark"] == "101.00"
+        assert initial_context["received_mono_ns"] == "1000"
+        assert "index" not in initial_context
         clock.now = 1_050
         await socket.publish(hyperliquid_bbo())
         touch = row(monitor)["touch"]
         assert touch["exchange_ns"] == "1000000"
+        assert touch["received_mono_ns"] == "1050"
+        assert touch["age_ns"] == "0"
         assert "last" not in touch
+        assert row(monitor)["context"] == {**initial_context, "age_ns": "50"}
         clock.now = 1_100
         assert row(monitor)["state"] == "current"
         assert row(monitor)["touch"]["age_ns"] == "50"
@@ -509,6 +544,8 @@ async def test_context_freshness_is_independent_and_never_substitutes_for_touch(
         assert row(monitor)["state"] == "stale"
         assert row(monitor)["touch"] is None
         assert row(monitor)["context"]["mark"] == "102.00"
+        assert row(monitor)["context"]["received_mono_ns"] == "1150"
+        assert row(monitor)["context"]["age_ns"] == "0"
 
 
 @pytest.mark.asyncio
@@ -1320,9 +1357,16 @@ async def test_duplicate_updates_do_not_refresh_age_or_double_count_shared_ingre
         await monitor.replace("peer", (btc,))
         first = json.dumps(binance(btc, 7), separators=(",", ":")).encode()
         await socket.publish(first)
-        clock.now = 1_100
+        original = row(monitor)["touch"]
+        assert original["received_mono_ns"] == "1000"
+        clock_id = monitor.snapshot("desk")["clock_id"]
+        clock.now = 1_099
         duplicate = json.dumps(binance(btc, 7, bid="1.00"), separators=(",", ":"))
         await socket.publish(duplicate)
+        for owner in ("desk", "peer"):
+            assert row(monitor, owner)["touch"] == {**original, "age_ns": "99"}
+            assert monitor.snapshot(owner)["clock_id"] == clock_id
+        clock.now = 1_100
         assert row(monitor)["state"] == "stale"
         assert row(monitor, "peer")["touch"] is None
         latest = json.dumps(binance(btc, 90, bid="99.00"), separators=(",", ":"))
@@ -1331,6 +1375,8 @@ async def test_duplicate_updates_do_not_refresh_age_or_double_count_shared_ingre
             snapshot = monitor.snapshot(owner)
             assert snapshot["rows"][0]["touch"]["bid"] == "99.00"
             assert snapshot["rows"][0]["touch"]["age_ns"] == "0"
+            assert snapshot["rows"][0]["touch"]["received_mono_ns"] == "1100"
+            assert snapshot["clock_id"] == clock_id
             assert snapshot["messages"] == 3
             assert snapshot["payload_bytes"] == (
                 len(first) + len(duplicate.encode()) + len(latest.encode())

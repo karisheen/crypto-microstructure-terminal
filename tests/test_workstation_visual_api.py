@@ -372,6 +372,9 @@ def test_chart_incremental_poll_bounds_and_closed_liquidity_stay_stable(market):
     panned = visual(client, frame, rows=32, price_offset_rows=3)
     assert panned["grid_id"] == view["grid_id"]
     assert Decimal(panned["price_min"]) == Decimal(view["price_min"]) + 3
+    assert {column["id"]: column["depth_1bp"] for column in panned["columns"]} == {
+        column["id"]: column["depth_1bp"] for column in view["columns"]
+    }
     assert current(client, frame)["replay"]["cursor"] == before
     advanced = replay(client, frame, "step", count=48)
     later = visual(client, advanced, rows=32)

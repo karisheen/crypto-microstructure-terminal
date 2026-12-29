@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 import math
 import time
 from typing import Protocol
+from uuid import uuid4
 
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
@@ -107,6 +108,7 @@ class QuoteMonitor:
             raise ValueError("invalid quote reconnect delay")
         self._connect = connect
         self._clock_ns = clock_ns
+        self._clock_id = uuid4().hex
         self._stale_ns = stale_ns
         self._reconnect_seconds = reconnect_seconds
         self._owners: dict[str, tuple[Instrument, ...]] = {}
@@ -601,6 +603,7 @@ class QuoteMonitor:
                 str(update.exchange_ns) if update.exchange_ns is not None else None
             ),
             "age_ns": str(age),
+            "received_mono_ns": str(observation.received_ns),
             "received_wall_ns": str(observation.received_wall_ns),
             **update.values,
         }
@@ -633,6 +636,7 @@ class QuoteMonitor:
                 }
             )
         return {
+            "clock_id": self._clock_id,
             "limit": 48,
             "stale_ns": str(self._stale_ns),
             "rows": rows,

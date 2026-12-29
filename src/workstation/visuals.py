@@ -41,6 +41,11 @@ MAX_TRADES = 4096
 MAX_BYTES = 32 * 1024 * 1024
 MAX_CELLS = 65536
 MAX_QUERY_LEVELS = 500_000
+# Native price, size and multiplier are bounded by 1e-38..1e30. A p80
+# inverse level lies between 1e-106 and 1e98, with exponent no lower than
+# -185; at most 500,000 nonnegative levels have a sum below 1e104. Thus
+# 104 - (-185) + 1 digits suffice to add their valued Decimals exactly.
+BAND_SUM_PRECISION = 290
 SAMPLING = "last_completed_observation_at_boundary_v1"
 WALL_OFFSET_CHANGE_THRESHOLD_NS = 1_000_000
 MAX_TIME_AXIS_SEGMENTS = 1801
@@ -1137,10 +1142,8 @@ class VisualHistory:
         for sample in selected:
             projection_key = (id(sample.book), sample.reasons)
             if projection_key not in projected:
-                cells, extra, _ = self._cells(sample, prices, step, quota)
-                projected[projection_key] = (cells, extra)
-            else:
-                cells, extra = projected[projection_key]
+                projected[projection_key] = self._cells(sample, prices, step, quota)
+            cells, extra, band = projected[projection_key]
             sample_reasons = list(sample.reasons) + extra
             if sample.time_ns < (self.first_ns or 0):
                 sample_reasons.append("initial_partial_history")
@@ -1162,6 +1165,7 @@ class VisualHistory:
                     (column_id, low, cells, tuple(sample_reasons))
                 ),
                 "cells": cells,
+                "depth_1bp": band,
                 "best_bid": exact(sample.book.bids[0].price)
                 if sample.book and sample.book.bids and not sample.reasons
                 else None,
@@ -1317,7 +1321,10 @@ class VisualHistory:
                 request.rows,
                 start,
                 end,
-                tuple((c["id"], c["liquidity_hash"], c["candle"]) for c in columns),
+                tuple(
+                    (c["id"], c["liquidity_hash"], c["candle"], c["depth_1bp"])
+                    for c in columns
+                ),
             )
         )
         # A single bounded previous result identity supports incremental polls;
@@ -1424,35 +1431,95 @@ class VisualHistory:
         empty = [[None, None] for _ in prices]
         book = sample.book
         if sample.reasons or book is None:
-            return empty, [], 0
+            return empty, [], None
         instrument = self.instrument
         assert instrument is not None
         if _valuation(instrument, Decimal(1), Decimal(1))[0] is None:
-            return empty, ["unknown_contract_valuation"], 0
+            return empty, ["unknown_contract_valuation"], None
         low, high = prices[0], prices[-1] + step
+        midpoint = (book.bids[0].price + book.asks[0].price) / 2
+        radius = midpoint / 10000
+        band_low, band_high = midpoint - radius, midpoint + radius
+        # Supplemental coverage requires observed outer levels, even for a book
+        # marked full-depth. Empty covered bands remain measured zero.
+        covered = book.bids[-1].price <= band_low and book.asks[-1].price >= band_high
+        band: dict[str, str] | str = "uncovered"
         ranges = []
+        outside = 0
         for levels, reverse in ((book.bids, True), (book.asks, False)):
+            band_begin = band_end = 0
             if reverse:
                 begin = bisect_right(levels, -high, key=lambda level: -level.price)
                 end = bisect_right(levels, -low, key=lambda level: -level.price)
+                if covered:
+                    band_begin = bisect_left(
+                        levels, -band_high, key=lambda level: -level.price
+                    )
+                    band_end = bisect_right(
+                        levels, -band_low, key=lambda level: -level.price
+                    )
             else:
                 begin = bisect_left(levels, low, key=lambda level: level.price)
                 end = bisect_left(levels, high, key=lambda level: level.price)
-            ranges.append((levels, begin, end))
-        count = sum(end - begin for _, begin, end in ranges)
+                if covered:
+                    band_begin = bisect_left(
+                        levels, band_low, key=lambda level: level.price
+                    )
+                    band_end = bisect_right(
+                        levels, band_high, key=lambda level: level.price
+                    )
+            outside += (
+                band_end
+                - band_begin
+                - max(0, min(end, band_end) - max(begin, band_begin))
+            )
+            ranges.append((levels, begin, end, band_begin, band_end))
+        count = sum(end - begin for _, begin, end, _, _ in ranges)
         if count > remaining:
-            return empty, ["query_level_work_limit"], max(0, remaining)
+            return (
+                empty,
+                ["query_level_work_limit"],
+                "work_limit" if covered else band,
+            )
+        band_ready = covered and count + outside <= remaining
+        if covered:
+            band = "work_limit"
+        totals = [ZERO, ZERO]
+        band_context = DECIMAL_CONTEXT.copy() if band_ready else None
+        if band_context is not None:
+            band_context.prec = BAND_SUM_PRECISION
         cells: list[list[Decimal | None]] = [[ZERO, ZERO] for _ in prices]
-        for side, (levels, begin, end) in enumerate(ranges):
+        for side, (levels, begin, end, band_begin, band_end) in enumerate(ranges):
             for index in range(begin, end):
                 level = levels[index]
                 base, _ = _valuation(instrument, level.price, level.quantity)
                 if base is None:
-                    return empty, ["unknown_contract_valuation"], count
+                    return empty, ["unknown_contract_valuation"], None
                 cell = cells[int((level.price - low) // step)]
                 quantity = cell[side]
                 assert quantity is not None
                 cell[side] = quantity + base
+                if band_context is not None and band_begin <= index < band_end:
+                    totals[side] = band_context.add(totals[side], base)
+            if band_context is not None:
+                # Only disjoint off-grid ranges need additional valuation. No
+                # full-book scan or second pass over displayed levels.
+                for first, last in (
+                    (band_begin, min(band_end, begin)),
+                    (max(band_begin, end), band_end),
+                ):
+                    for index in range(first, last):
+                        level = levels[index]
+                        base, _ = _valuation(instrument, level.price, level.quantity)
+                        assert base is not None
+                        totals[side] = band_context.add(totals[side], base)
+        if band_context is not None:
+            # _valuation already rounded each inverse level at p80. Round
+            # only the finished sum back to that same shared context.
+            band = {
+                "bid_base": exact(+totals[0]),
+                "ask_base": exact(+totals[1]),
+            }
         coverage = book.quality.coverage
         partial = False
         for index, price in enumerate(prices):
@@ -1469,7 +1536,7 @@ class VisualHistory:
         return (
             [[exact(value) for value in pair] for pair in cells],
             ["partial_depth_coverage"] if partial else [],
-            count,
+            band,
         )
 
 

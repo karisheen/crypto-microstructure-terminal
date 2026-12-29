@@ -437,6 +437,7 @@ def test_missing_and_stale_depth_are_null_not_observed_zero():
     assert not absent["eligible"]
     assert "no_validated_book" in absent["reasons"]
     assert absent["asof"] is None
+    assert absent["depth_1bp"] is None
     assert all(pair == [None, None] for pair in absent["cells"])
 
     feed = VisualFeed()
@@ -449,7 +450,324 @@ def test_missing_and_stale_depth_are_null_not_observed_zero():
     stale = column_at(view, 6 * SECOND)
     assert not stale["eligible"] and "stale" in stale["reasons"]
     assert stale["best_bid"] is stale["best_ask"] is None
+    assert stale["depth_1bp"] is None
     assert all(pair == [None, None] for pair in stale["cells"])
+
+
+@pytest.mark.parametrize(
+    "origin,step", (("98", "0.1"), ("0", "1"), ("100", "1"), ("99.98", "0.0001"))
+)
+@pytest.mark.parametrize("full", (False, True))
+def test_fixed_band_uses_exact_inclusive_native_edges_before_grid(origin, step, full):
+    feed = VisualFeed(synthetic_instrument(tick_size="0.0001"))
+    feed.quote(
+        0,
+        bids=(("99.995", "2"), ("99.99", "3"), ("99.9899", "100")),
+        asks=(("100.005", "4"), ("100.01", "5"), ("100.0101", "200")),
+        full=full,
+    )
+    feed.heartbeat(SECOND + 1)
+    with localcontext() as context:
+        context.prec = 3
+        view = feed.query(price_min=origin, price_step=step)
+    column = column_at(view, SECOND)
+    assert column["eligible"]
+    assert column["depth_1bp"] == {"bid_base": "5", "ask_base": "9"}
+    if not full:
+        assert "partial_depth_coverage" in column["reasons"]
+
+
+@pytest.mark.parametrize("full", (False, True))
+def test_fixed_band_requires_both_observed_outer_edges_even_for_full_depth(full):
+    for bids, asks, expected in (
+        (
+            (("99.995", "2"), ("99.99", "3")),
+            (("100.005", "4"), ("100.01", "5")),
+            {"bid_base": "5", "ask_base": "9"},
+        ),
+        (
+            (("99.995", "2"), ("99.9901", "3")),
+            (("100.005", "4"), ("100.01", "5")),
+            "uncovered",
+        ),
+        (
+            (("99.995", "2"), ("99.99", "3")),
+            (("100.005", "4"), ("100.0099", "5")),
+            "uncovered",
+        ),
+    ):
+        feed = VisualFeed(synthetic_instrument(tick_size="0.0001"))
+        feed.quote(0, bids=bids, asks=asks, full=full)
+        feed.heartbeat(SECOND + 1)
+        column = column_at(feed.query(), SECOND)
+        assert column["eligible"]
+        assert column["depth_1bp"] == expected
+
+
+@pytest.mark.parametrize("full", (False, True))
+def test_fixed_band_covered_empty_mass_is_zero_not_missing_coverage(full):
+    feed = VisualFeed()
+    feed.quote(0, bids=(("98", "1"),), asks=(("100", "1"),), full=full)
+    feed.heartbeat(SECOND + 1)
+    for origin in ("75", "88", "100"):
+        column = column_at(feed.query(price_min=origin), SECOND)
+        assert column["eligible"]
+        assert column["depth_1bp"] == {"bid_base": "0", "ask_base": "0"}
+
+
+@pytest.mark.parametrize("missing_side", ("bids", "asks"))
+def test_fixed_band_missing_side_is_ineligible_not_an_empty_band(missing_side):
+    feed = VisualFeed()
+    feed.quote(0)
+    feed.book = replace(
+        feed.book,
+        quality=replace(feed.book.quality, integrity="invalid"),
+        **{missing_side: ()},
+    )
+    feed.heartbeat(1)
+    feed.heartbeat(SECOND + 1)
+    column = column_at(feed.query(), SECOND)
+    assert not column["eligible"]
+    assert "empty_side" in column["reasons"]
+    assert column["depth_1bp"] is None
+
+
+@pytest.mark.parametrize("inverse", (False, True))
+def test_fixed_band_values_contract_sizes_at_each_native_price(inverse):
+    feed = VisualFeed(contract_instrument(inverse=inverse, tick_size="0.0001"))
+    feed.quote(
+        0,
+        bids=(
+            ("99.995", "1.9999" if inverse else "20"),
+            ("99.99", "2.9997" if inverse else "30"),
+        ),
+        asks=(
+            ("100.005", "4.0002" if inverse else "40"),
+            ("100.01", "5.0005" if inverse else "50"),
+        ),
+    )
+    feed.heartbeat(SECOND + 1)
+    view = feed.query(price_min="0")
+    assert view["quantity_unit"] == "BTC"
+    assert column_at(view, SECOND)["depth_1bp"] == {
+        "bid_base": "5",
+        "ask_base": "9",
+    }
+
+
+@pytest.mark.parametrize(
+    "multiplier,bids,asks,origins",
+    (
+        (
+            "1",
+            (
+                ("90000", "900000"),
+                ("89997", "29999"),
+                ("89994", "29998"),
+                ("89990", "1"),
+            ),
+            (("90003", "960032"), ("90011", "1")),
+            ("89984", "90000"),
+        ),
+        (
+            "10",
+            (
+                ("90000", "90000"),
+                ("89997", "29999"),
+                ("89994", "29998"),
+                ("89990", "1"),
+            ),
+            (("90003", "150005"), ("90012", "1")),
+            ("89992", "89984"),
+        ),
+    ),
+)
+def test_inverse_fixed_band_is_invariant_under_pan_with_per_level_p80_valuation(
+    multiplier, bids, asks, origins
+):
+    feed = VisualFeed(
+        contract_instrument(
+            inverse=True, contract_multiplier=D(multiplier), tick_size="0.5"
+        )
+    )
+    feed.quote(0, bids=bids, asks=asks)
+    feed.heartbeat(SECOND + 1)
+
+    # The oracle rounds each native inverse valuation at the shared p80, then
+    # adds those finite Decimals exactly before one final p80 rounding. It
+    # does not round the unscaled rational sum or change the grid cell policy.
+    with localcontext(DECIMAL_CONTEXT):
+        bid_values = [
+            D(quantity) * D(multiplier) / D(price) for price, quantity in bids[:3]
+        ]
+        ask_values = [D(asks[0][1]) * D(multiplier) / D(asks[0][0])]
+    with localcontext() as context:
+        context.prec = 290
+        bid_sum = sum(bid_values, D(0))
+        ask_sum = sum(ask_values, D(0))
+    with localcontext(DECIMAL_CONTEXT):
+        expected = {"bid_base": str(+bid_sum), "ask_base": str(+ask_sum)}
+    assert D(expected["bid_base"]) == D(expected["ask_base"]) > 0
+
+    for origin in origins:
+        view = feed.query(price_min=origin, price_step="0.5", rows=32)
+        column = column_at(view, SECOND)
+        assert column["eligible"]
+        assert column["depth_1bp"] == expected
+
+
+def test_fixed_band_unknown_contract_valuation_is_unavailable_even_offscreen():
+    feed = VisualFeed(contract_instrument(contract_specification_source=None))
+    feed.quote(0)
+    feed.heartbeat(SECOND + 1)
+    column = column_at(feed.query(price_min="0"), SECOND)
+    assert not column["eligible"]
+    assert "unknown_contract_valuation" in column["reasons"]
+    assert column["depth_1bp"] is None
+
+
+@pytest.mark.parametrize("failure", ("invalid", "blocked", "locked", "crossed"))
+def test_fixed_band_preserves_native_eligibility_failures(failure):
+    instrument = synthetic_instrument()
+    if failure == "blocked":
+        instrument = replace(instrument, data_access="blocked")
+    feed = VisualFeed(instrument)
+    feed.quote(
+        0,
+        bids=(("100", "2"), ("99", "3")),
+        asks=(("101", "4"), ("102", "5")),
+    )
+    if failure != "blocked":
+        bids = feed.book.bids
+        if failure in ("locked", "crossed"):
+            bids = (
+                Level(D("101" if failure == "locked" else "102"), D("2")),
+                bids[-1],
+            )
+        feed.book = replace(
+            feed.book,
+            bids=bids,
+            quality=replace(feed.book.quality, integrity="invalid"),
+        )
+        feed.heartbeat(1)
+    feed.heartbeat(SECOND + 1)
+    column = column_at(feed.query(), SECOND)
+    assert not column["eligible"]
+    assert column["depth_1bp"] is None
+    if failure in ("locked", "crossed"):
+        assert "crossed_or_locked" in column["reasons"]
+
+
+def test_fixed_band_budget_updates_incrementally_without_repainting_grid(monkeypatch):
+    monkeypatch.setattr(visuals, "MAX_QUERY_LEVELS", 6)
+    feed = VisualFeed(synthetic_instrument(tick_size="0.0001"))
+    feed.quote(
+        0,
+        bids=(("99.995", "2"), ("99.99", "3")),
+        asks=(("100.005", "4"), ("100.01", "5")),
+    )
+    feed.heartbeat(SECOND + 1)
+    options = dict(price_min="0", start_ns=str(SECOND))
+    limited = feed.query(**options, max_columns=2)
+    before = column_at(limited, SECOND)
+    assert before["eligible"]
+    assert before["depth_1bp"] == "work_limit"
+    assert all(pair == ["0", "0"] for pair in before["cells"])
+    expanded = feed.query(**options, max_columns=1, after_column=limited["next_after"])
+    after = column_at(expanded, SECOND)
+    assert not expanded["replace"]
+    assert after["depth_1bp"] == {"bid_base": "5", "ask_base": "9"}
+    assert after["liquidity_hash"] == before["liquidity_hash"]
+    assert expanded["next_after"] != limited["next_after"]
+    unchanged = feed.query(
+        **options, max_columns=1, after_column=expanded["next_after"]
+    )
+    assert not unchanged["replace"] and unchanged["columns"] == []
+    limited = feed.query(**options, max_columns=2)
+    feed.heartbeat(2 * SECOND + 1)
+    advanced = feed.query(**options, max_columns=2, after_column=limited["next_after"])
+    assert not advanced["replace"]
+    assert [column["time_ns"] for column in advanced["columns"]] == [str(2 * SECOND)]
+    assert advanced["columns"][0]["depth_1bp"] == "work_limit"
+
+
+@pytest.mark.parametrize("origin", ("99.99", "99.995", "100", "0"))
+def test_fixed_band_shares_projection_and_values_each_retained_level_once(
+    monkeypatch, origin
+):
+    monkeypatch.setattr(visuals, "MAX_QUERY_LEVELS", 8)
+    feed = VisualFeed(synthetic_instrument(tick_size="0.0001"))
+    feed.quote(
+        0,
+        bids=(("99.995", "2"), ("99.99", "3")),
+        asks=(("100.005", "4"), ("100.01", "5")),
+    )
+    feed.heartbeat(2 * SECOND + 1)
+    valued = []
+    valuation = visuals._valuation
+
+    def observe(instrument, price, quantity):
+        if price != 1:
+            valued.append(price)
+        return valuation(instrument, price, quantity)
+
+    monkeypatch.setattr(visuals, "_valuation", observe)
+    view = feed.query(
+        price_min=origin, price_step="0.0001", start_ns=str(SECOND), max_columns=2
+    )
+    assert [column["depth_1bp"] for column in view["columns"]] == [
+        {"bid_base": "5", "ask_base": "9"},
+        {"bid_base": "5", "ask_base": "9"},
+    ]
+    assert sorted(valued) == [D("99.99"), D("99.995"), D("100.005"), D("100.01")]
+
+
+def test_fixed_band_shares_quota_with_grid_without_invalidating_cells(monkeypatch):
+    monkeypatch.setattr(visuals, "MAX_QUERY_LEVELS", 4)
+    feed = VisualFeed(synthetic_instrument(tick_size="0.0001"))
+    feed.quote(
+        0,
+        bids=(("99.995", "2"), ("99.99", "3"), ("99.98", "7")),
+        asks=(("100.005", "4"), ("100.01", "5")),
+    )
+    feed.heartbeat(SECOND + 1)
+    view = feed.query(
+        price_min="99.98",
+        price_step="0.0001",
+        start_ns=str(SECOND),
+        max_columns=1,
+    )
+    column = column_at(view, SECOND)
+    assert column["eligible"]
+    assert cell_at(view, column, "99.98") == ["7", "0"]
+    assert column["depth_1bp"] == "work_limit"
+    assert "query_level_work_limit" not in column["reasons"]
+
+
+def test_fixed_band_offscreen_work_limit_never_scans_excess_levels(monkeypatch):
+    monkeypatch.setattr(visuals, "MAX_QUERY_LEVELS", 6)
+    feed = VisualFeed(synthetic_instrument(tick_size="0.0001"))
+    feed.quote(
+        0,
+        bids=tuple((str(D("99.999") - index * D("0.001")), "2") for index in range(10)),
+        asks=tuple(
+            (str(D("100.001") + index * D("0.001")), "3") for index in range(10)
+        ),
+    )
+    feed.heartbeat(2 * SECOND + 1)
+    valued = []
+    valuation = visuals._valuation
+
+    def observe(instrument, price, quantity):
+        if price != 1:
+            valued.append(price)
+        return valuation(instrument, price, quantity)
+
+    monkeypatch.setattr(visuals, "_valuation", observe)
+    view = feed.query(price_min="0", start_ns=str(SECOND), max_columns=2)
+    assert all(column["eligible"] for column in view["columns"])
+    assert all(column["depth_1bp"] == "work_limit" for column in view["columns"])
+    assert valued == []
 
 
 def test_partial_depth_preserves_known_empty_cells_but_not_unobserved_tails():

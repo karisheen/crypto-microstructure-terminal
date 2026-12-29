@@ -59,7 +59,13 @@ This prevents later deliveries from changing closed candles by backdating them.
 Clock changes discard the incompatible time-axis cache with explicit retention
 reasons rather than inventing cross-clock alignment. Source/gap transitions have
 separate segment identities; multi-segment candle/footprint buckets are omitted
-and report `interval_segment_discontinuity`.
+and report `interval_segment_discontinuity`. A `/visualization` print's
+`segment_id`, labeled **Grid continuity segment** in native Flow Lab, is a digest
+of this grid's continuity identity and counter, preferentially based on book
+identity. It is not the raw event's `/market-data` `source_identity.segment_id`
+or the scoped browser eligibility key; a continuity break can change the grid
+digest without a new original event segment. The grid does not expose raw event
+segment provenance through this field or override withheld eligibility.
 
 ### Receive-clock display projection
 
@@ -224,6 +230,35 @@ remain exact native prices. CVD and event OFI retain the shared analytics metric
 provenance, formula, window, and eligibility; snapshot sources are not relabeled
 as event OFI.
 
+Each sampled column also carries `depth_1bp`, independent of the display price
+origin, quantum and partial-cell masks. For eligible native books with known
+base-unit valuation, it sums each side's native levels inside the exact midpoint
+±1 bp band **including both endpoints**, before display binning. The midpoint is
+the exact mean of the native best bid and ask. Each level is converted to base
+units at its own native price, including inverse contracts; these are not quote
+notionals or sums valued at a display-bin price. Inverse levels use the shared
+80-digit valuation precision individually; their already-valued quantities
+are added without intermediate rounding, then the band total is rounded once
+to that precision. Panning or changing the display grid cannot reorder this
+sum into a different reported value.
+
+`depth_1bp` is either `{ "bid_base": "<exact decimal>",
+"ask_base": "<exact decimal>" }`, `"uncovered"`, `"work_limit"` or `null`.
+Both observed outer levels must reach their respective band edges, even when
+the source marks its book full-depth. Otherwise it is `"uncovered"`. Missing or
+ineligible native evidence and unknown valuation produce `null`; older servers
+may omit the field, also meaning no usable evidence. A covered band with no
+levels inside it supplies two exact `"0"` sums, not missing coverage. A zero
+total does not support an imbalance ratio. This is sampled resting depth, not
+event OFI, executable liquidity or evidence of persistence between samples.
+
+The supplemental measure shares the existing fixed per-column native-level
+quota and per-book projection cache. Displayed levels are valued once; only
+disjoint off-grid band ranges incur extra work. If the supplemental measure
+cannot fit the quota, `"work_limit"` withholds it without invalidating otherwise
+usable grid cells. Its availability and values participate in incremental
+response identity, but do not change the hash of unchanged grid liquidity.
+
 The heatmap fills the complete time bucket when only one side has positive
 quantity and the other is known zero. Splitting every bucket into bid/ask halves
 would falsely suggest a temporal gap. Mixed-side bins remain split; unknown
@@ -374,12 +409,13 @@ The current owner already holds the current full native book; this module does
 not create a second current-depth reconstruction.
 
 Queries accept at most 1,800 seconds, 32–256 rows and 1–600 columns. They cap
-rendered cells at 65,536 and native visible-level work at 500,000 per request.
+rendered cells at 65,536 and native projection work (grid and fixed band combined)
+at 500,000 levels per request.
 The work allowance is divided into fixed per-column quotas from explicit query
 controls; incoming columns cannot change an old column's availability. Exact
 projection work is shared when multiple samples reference the same native book.
-Columns have a 4 MiB exact encoded output budget and trade overlays a 1 MiB
-encoded budget; profile rows are bounded by visible price rows and footprints by
+Columns, including `depth_1bp`, have a 4 MiB exact encoded output budget and trade
+overlays a 1 MiB encoded budget; profile rows are bounded by visible price rows and footprints by
 retained admitted prints. All limits report explicit reasons. Range/quantum
 requests outside supported bounds are rejected, not silently rebinned. Visible
 time intervals are half-open `[start_ns, end_ns)`, and end is clamped to the
