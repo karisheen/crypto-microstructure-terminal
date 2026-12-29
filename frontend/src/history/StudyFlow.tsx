@@ -123,7 +123,7 @@ export function StudyFlow({ view }: Props) {
         <defs><clipPath id={`${clipId}-positive`}><rect x="78" y="0" width={width - 94} height={points.zero} /></clipPath><clipPath id={`${clipId}-negative`}><rect x="78" y={points.zero} width={width - 94} height={points.amplitude + 2} /></clipPath></defs>
         {points.bars.map(bar => <rect key={bar.point.timeMs} className={compareDepth(bar.point.delta, '0') < 0 ? 'study-flow-bar study-sell-bar' : 'study-flow-bar study-buy-bar'}
           x={bar.x - (seconds === 5 ? 2.6 : 1.5)} y={compareDepth(bar.point.delta, '0') < 0 ? points.histogramBase : points.histogramBase - bar.histogram}
-          width={seconds === 5 ? 5.2 : 3} height={bar.histogram}><title>{clock(bar.point.timeMs)} UTC · Δ {bar.point.delta} · max |Δ| {points.deltaMaximum}</title></rect>)}
+          width={seconds === 5 ? 5.2 : 3} height={bar.histogram}><title>{`${clock(bar.point.timeMs)} UTC · Δ ${bar.point.delta} · max |Δ| ${points.deltaMaximum}`}</title></rect>)}
         <line className="study-gridline" x1="78" x2={width - 16} y1={points.histogramBase} y2={points.histogramBase} />
         {[0, .5, 1].map(fraction => {
           const time = points.start + (points.end - points.start) * fraction;
