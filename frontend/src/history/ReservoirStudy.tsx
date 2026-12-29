@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { applyTheme, DEFAULT_THEME } from '../orderflow/lib/theme';
 import rawStudy from './reservoir.json?raw';
-import { parseStudy, studyAt } from './study-model';
+import { latestExecution, parseStudy, studyAt } from './study-model';
 import { createStudyClock, rebaseStudyClock, studyClockFrame } from './study-clock';
 import type { StudyClock } from './study-clock';
 import type { StudyBar, StudyMarket } from './study-model';
@@ -9,6 +9,7 @@ import { StudyChart } from './StudyChart';
 import { StudyDepth, StudyTape } from './StudyDepth';
 import { StudyFlow, StudyLiquidity } from './StudyFlow';
 import { LabBoundary } from '../lab/LabBoundary';
+import './study-flow.css';
 import './study.css';
 
 const StudyLab = lazy(() => import('../lab/NativeLab').then(module => ({ default: module.StudyLab })));
@@ -68,7 +69,8 @@ export default function ReservoirStudy() {
   const market = requireMarket(selected);
   const view = useMemo(() => studyAt(market, atMs), [market, atMs]);
   const selectedBar = lastClosedBar(market, atMs);
-  const latestFill = view.trades[view.trades.length - 1];
+  const latest = useMemo(() => latestExecution(view.trades), [view.trades]);
+  const latestFill = latest?.kind === 'print' ? latest.print : null;
   const touch = view.book;
   const previousExecution = executionTime(market, atMs, -1);
   const nextExecution = executionTime(market, atMs, 1);
@@ -181,7 +183,17 @@ export default function ReservoirStudy() {
     <div className="study-readout" aria-label="Selected market evidence"><div className="study-readout-market"><span className="study-eyebrow">SELECTED MARKET</span><strong>{market.symbol}<span> / {market.quote}</span></strong><span>Hyperliquid perp</span></div>
       <div className="study-readout-item"><span className="study-eyebrow">LAST CLOSED 1M</span><strong>{selectedBar?.[4] ?? '—'}</strong><span>{selectedBar ? <>Closed <time dateTime={instant(selectedBar[0] + 60_000)}>{clock(selectedBar[0] + 60_000)} UTC</time></> : 'No closed candle'}</span></div>
       <div className="study-readout-item"><span className="study-eyebrow">SAMPLED TOUCH · TOP 20</span><strong>{touch ? <><span className="study-buy">{touch[2][0]?.[0] ?? '—'}</span><span className="study-touch-divider"> / </span><span className="study-sell">{touch[3][0]?.[0] ?? '—'}</span></> : '—'}</strong><span>{touch ? <>Sampled <time dateTime={instant(touch[0])}>{preciseClock(touch[0])} UTC</time> · block {touch[1]}</> : 'No book sample in window'}</span></div>
-      <div className="study-readout-item"><span className="study-eyebrow">LAST CROSSED FILL</span><strong className={latestFill ? (latestFill[1] === 'buy' ? 'study-buy' : 'study-sell') : undefined}>{latestFill ? `${latestFill[2]} · ${latestFill[3]} ${market.symbol}` : '—'}</strong><span>{latestFill ? <>{latestFill[1].toUpperCase()} · <time dateTime={instant(latestFill[0])}>{preciseClock(latestFill[0])} UTC</time></> : 'No crossed fills in window'}</span></div>
+      <div className="study-readout-item study-latest-execution" role="group" aria-label="Latest crossed executions">
+        {latest?.kind === 'group' ? <>
+          <div className="study-execution-heading"><span className="study-eyebrow">Latest timestamp group</span><span className="study-execution-clock">{latest.count} fills · <time dateTime={instant(latest.timeMs)}>{preciseClock(latest.timeMs)} UTC</time></span></div>
+          <strong>≈ {latest.vwap} {market.quote} VWAP</strong>
+          <div className="study-group-volumes"><span>Buy {latest.buy} {market.symbol}</span><span>Sell {latest.sell} {market.symbol}</span></div>
+        </> : <>
+          <span className="study-eyebrow">LAST CROSSED FILL</span>
+          <strong className={latestFill ? (latestFill[1] === 'buy' ? 'study-buy' : 'study-sell') : undefined}>{latestFill ? `${latestFill[2]} ${market.quote} · ${latestFill[3]} ${market.symbol}` : '—'}</strong>
+          <span>{latestFill ? <>{latestFill[1].toUpperCase()} · <time dateTime={instant(latestFill[0])}>{preciseClock(latestFill[0])} UTC</time></> : 'No crossed fills in window'}</span>
+        </>}
+      </div>
     </div>
 
     {flowOpen ? <div className="study-lab-host"><LabBoundary key={selected} onDismiss={closeFlow} dismissLabel="Market overview" className="study-lab-loading">
