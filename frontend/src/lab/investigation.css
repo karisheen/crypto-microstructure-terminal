@@ -55,7 +55,7 @@
 .flow-lab .flow-invest-event-value b { font-weight: 600; }
 .flow-lab .flow-invest-events small { font: 11px/1.3 var(--font-ui); color: var(--text-secondary); }
 .flow-lab .flow-invest-selection { padding: 6px 8px 0; }
-.flow-lab .flow-invest-selection-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.flow-lab .flow-invest-selection-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px; }
 .flow-lab .flow-invest-selection-heading h3 { font-family: var(--font-mono); overflow-wrap: anywhere; }
 .flow-lab .flow-invest-selection-heading > span { color: var(--text-secondary); font-size: 10px; }
 .flow-lab .flow-invest-actions { display: flex; flex-wrap: wrap; gap: 5px; padding: 5px 0; }
@@ -84,10 +84,12 @@
 .flow-lab .flow-investigation > .flow-invest-note { padding-inline: 8px; }
 .flow-lab .flow-invest-comparison { min-width: 0; padding: 5px 8px; border-block: 1px solid var(--border); scroll-margin-block: 6px; }
 .flow-lab .flow-invest-comparison > h3 { color: var(--accent); }
+.flow-lab .flow-invest-comparison + .flow-invest-selection { border-bottom: 1px solid var(--border); }
 .flow-lab .flow-invest-compare-close { float: right; margin-left: 6px; }
-.flow-lab .flow-invest-inputs { padding-top: 4px; }
+.flow-lab .flow-invest-inputs { min-width: 0; padding-top: 4px; }
+.flow-lab .flow-invest-inputs h4 { margin: 6px 0 3px; font: 600 11px/1.4 var(--font-ui); color: var(--text-secondary); }
 .flow-lab .flow-invest-inputs > .flow-invest-prints { padding-inline: 0; }
-.flow-lab .flow-invest-compare-scroll { clear: both; max-width: 100%; padding-top: 4px; }
+.flow-lab .flow-invest-compare-scroll { clear: both; max-width: 100%; min-width: 0; overflow-x: auto; padding-top: 4px; scrollbar-width: thin; }
 .flow-lab .flow-invest-print-scroll { max-width: 100%; overflow: auto; max-height: 190px; overscroll-behavior: contain; scrollbar-width: thin; }
 .flow-lab .flow-investigation table { width: 100%; border-collapse: collapse; font-size: 11px; }
 .flow-lab .flow-investigation th, .flow-lab .flow-investigation td { padding: 3px 5px; border-bottom: 1px solid var(--border-muted); text-align: right; vertical-align: top; font-family: var(--font-mono); }
@@ -95,17 +97,22 @@
 .flow-lab .flow-investigation thead th { position: sticky; top: 0; z-index: 1; background: var(--bg-panel-alt); }
 .flow-lab .flow-investigation th:first-child, .flow-lab .flow-investigation td:first-child { text-align: left; }
 .flow-lab .flow-invest-compare-scroll > table { table-layout: fixed; }
-.flow-lab .flow-invest-compare-scroll > table th, .flow-lab .flow-invest-compare-scroll > table td { overflow-wrap: anywhere; padding: 4px; }
-.flow-lab .flow-invest-compare-scroll > table th:first-child { width: 30%; font-family: var(--font-ui); }
+.flow-lab .flow-invest-compare-scroll > table th, .flow-lab .flow-invest-compare-scroll > table td { overflow-wrap: anywhere; padding: 3px 4px; }
+.flow-lab .flow-invest-compare-scroll > table th:first-child { width: 38%; font-family: var(--font-ui); }
 .flow-lab .flow-invest-compare-scroll > table thead th { position: static; }
 .flow-lab .flow-invest-column-label { display: block; margin-bottom: 3px; font: 500 11px/1.3 var(--font-ui); color: var(--text-primary); }
 .flow-lab .flow-invest-time { display: block; }
 .flow-lab .flow-invest-response-rows { border-bottom: 2px solid var(--border); }
-.flow-lab .flow-invest-response-rows td { font-weight: 600; }
+.flow-lab .flow-invest-response-rows tr:nth-child(-n+2) td { font-weight: 600; }
 .flow-lab .flow-invest-prints, .flow-lab .flow-invest-method { padding: 5px 8px; border-top: 1px solid var(--border); }
 .flow-lab .flow-investigation summary { cursor: pointer; font-size: 11px; }
-.flow-lab .flow-invest-print-scroll table { width: max-content; min-width: 100%; table-layout: auto; white-space: nowrap; }
-.flow-lab .flow-invest-segment { display: block; max-width: 10ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-lab .flow-invest-print-scroll table { width: 100%; table-layout: auto; }
+.flow-lab .flow-invest-print-scroll th { white-space: normal; overflow-wrap: normal; word-break: normal; }
+.flow-lab .flow-invest-print-scroll td { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
+.flow-lab .flow-invest-print-evidence { width: 22ch; white-space: normal; text-align: left; }
+.flow-lab .flow-invest-print-evidence dl { margin: 5px 0 0; }
+.flow-lab .flow-invest-print-evidence dt { color: var(--text-secondary); font: 11px/1.4 var(--font-ui); }
+.flow-lab .flow-invest-print-evidence dd { margin: 0 0 5px; overflow-wrap: anywhere; }
 .flow-lab .flow-invest-pagination { display: flex; justify-content: space-between; align-items: center; gap: 5px; padding-top: 5px; color: var(--text-secondary); font-family: var(--font-mono); font-size: 10px; }
 .flow-lab .flow-invest-method p { margin: 5px 0; color: var(--text-secondary); font-size: 11px; }
 .flow-lab .flow-invest-caution { margin: 0; padding: 4px 8px; color: var(--text-secondary); font-size: 10px; }

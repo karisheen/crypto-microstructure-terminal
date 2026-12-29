@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, compareRankedBins, formatQty, hasKnownSide, meetsMultiple, timeLabel } from './lab/model.ts';
+import { readFileSync } from 'node:fs';
+import { parseStudy, studyAt } from './history/study-model.ts';
+import { analyze, compareRankedBins, elapsedLabel, formatQty, formatResponse, hasKnownSide, meetsMultiple, timeLabel } from './lab/model.ts';
 import type { Print, Series } from './lab/model.ts';
+import { studySeries } from './lab/sources.ts';
 
 const NS = 1_000_000_000n;
 
@@ -350,10 +353,12 @@ test('after-response appears only after the adjacent interval closes and never c
   const closed = analyze(series(prints), 10);
   assert.equal(partial[4]!.after, null);
   assert.ok(closed[4]!.after !== null && Math.abs(closed[4]!.after - 100) < 1e-10);
-  const { after: partialAfter, ...prior } = partial[4]!;
-  const { after: closedAfter, ...later } = closed[4]!;
+  const { after: partialAfter, nextFromFinal: partialFinal, ...prior } = partial[4]!;
+  const { after: closedAfter, nextFromFinal: closedFinal, ...later } = closed[4]!;
   assert.equal(partialAfter, null);
+  assert.equal(partialFinal, null);
   assert.notEqual(closedAfter, null);
+  assert.equal(closedFinal, closedAfter);
   assert.deepEqual(later, prior);
   assert.equal(partial[5]!.fading, false);
   assert.equal(closed[5]!.fading, true);
@@ -382,11 +387,17 @@ test('latest 120 intervals retain earlier baseline context but CVD begins at the
   assert.equal(bins[0]!.multiple, 3);
   assert.equal(bins[0]!.burst, true);
   assert.equal(bins[0]!.cvd, '3');
+  assert.equal(bins[0]!.cvdStart, 100n * NS);
+  assert.equal(bins[0]!.cvdReason, 'display_limit');
+  assert.equal(bins[1]!.cvdStart, 100n * NS);
+  assert.equal(bins[1]!.cvdReason, 'display_limit');
   assert.equal(bins[1]!.fading, true);
   const shifted = analyze(series(prints, 1310n * NS), 10);
   assert.equal(shifted[0]!.start, 110n * NS);
   assert.equal(shifted[0]!.fading, true);
   assert.equal(shifted[0]!.cvd, '1');
+  assert.equal(shifted[0]!.cvdStart, 110n * NS);
+  assert.equal(shifted[0]!.cvdReason, 'display_limit');
 });
 
 test('huge epoch spans stay bounded and nanosecond boundaries never pass through Number', () => {
@@ -423,12 +434,14 @@ test('every allowed interval uses clock-zero alignment, including negative clock
 test('time labels keep UTC separate from relative monotonic time even at huge epochs', () => {
   const input = series([]);
   assert.equal(timeLabel(input, (25n * 3600n + 2n * 60n + 3n) * NS), '01:02:03');
-  assert.equal(timeLabel(input, -1n), '23:59:59');
+  assert.equal(timeLabel(input, -1n), '23:59:59.999999999');
   const hugeDay = 10n ** 60n * 86_400n * NS;
   assert.equal(timeLabel(input, hugeDay + 3661n * NS), '01:01:01');
   const mono = { ...input, basis: 'mono' as const, start: hugeDay };
-  assert.equal(timeLabel(mono, hugeDay + 1_250_000_000n), '+1.2s');
-  assert.equal(timeLabel(mono, hugeDay - 150_000_000n), '-0.1s');
+  assert.equal(timeLabel(mono, hugeDay + 1_250_000_000n), '+1.25s');
+  assert.equal(timeLabel(mono, hugeDay - 150_000_000n), '-0.15s');
+  assert.equal(timeLabel(mono, hugeDay + 1n), '+0.000000001s');
+  assert.equal(timeLabel(input, hugeDay + 3661n * NS + 123n), '01:01:01.000000123');
 });
 
 test('compact quantities do not erase tiny values or overflow huge exact quantities', () => {
@@ -438,6 +451,335 @@ test('compact quantities do not erase tiny values or overflow huge exact quantit
   assert.equal(formatQty('1e400'), '1e400');
   assert.equal(formatQty('9007199254740993'), '9007.19T');
   assert.equal(formatQty('0'), '0');
+});
+
+test('flat prices after the cutoff separate event drift from final-group movement without ranking leakage', () => {
+  const prints = [...baseline(), print(41, '3', 'buy', '100'), print(42, '3', 'buy', '110'),
+    print(43, '1', 'buy', '120'), print(43, '2', 'buy', '120'),
+    print(51, '1', 'buy', '120'), print(59, '1', 'buy', '120')];
+  const event = analyze(series(prints, 50n * NS), 10)[4]!;
+  const partialNext = analyze(series(prints, 60n * NS - 1n), 10)[4]!;
+  const completed = analyze(series(prints), 10)[4]!;
+  assert.equal(event.vwap, '110');
+  assert.equal(event.finalTime, 43n * NS);
+  assert.equal(event.finalVolume, '3');
+  assert.equal(event.finalVwap, '120');
+  assert.equal(formatResponse(event, 'response'), '+2000.0000 bp');
+  assert.equal(event.after, null);
+  assert.equal(event.nextFromFinal, null);
+  assert.deepEqual(partialNext, event);
+  assert.equal(formatResponse(completed, 'after'), '+909.0909 bp');
+  assert.equal(completed.nextFromFinal, 0);
+  const { after, nextFromFinal, ...closedEvidence } = completed;
+  assert.deepEqual({ ...closedEvidence, after: null, nextFromFinal: null }, event);
+  assert.notEqual(after, nextFromFinal);
+  assert.equal(compareRankedBins(event, completed), 0);
+  assert.deepEqual(analyze(series(prints, 50n * NS), 10)[4], event);
+  const { after: changedAfter, nextFromFinal: changedFinal, ...changedEvidence } = analyze(series([
+    ...prints.slice(0, -2), print(51, '1000', 'sell', '1'),
+  ]), 10)[4]!;
+  assert.notEqual(changedAfter, after);
+  assert.notEqual(changedFinal, nextFromFinal);
+  assert.deepEqual(changedEvidence, closedEvidence);
+});
+
+test('whole final timestamp groups are permutation invariant and retain their exact rational benchmark', () => {
+  const prints = [print(1, '1', 'buy', '99'), print(9, '2', 'buy', '100'),
+    print(9, '1', 'sell', '101'), print(11, '1', 'buy', '100.333333333333333333333333')];
+  const original = analyze(series(prints, 20n * NS), 10)[0]!;
+  const { prints: originalPrints, ...evidence } = original;
+  assert.equal(originalPrints.length, 3);
+  assert.equal(original.finalTime, 9n * NS);
+  assert.equal(original.finalVolume, '3');
+  assert.equal(original.finalVwap, '100.333333333333333333333333');
+  assert.ok(original.nextFromFinal !== null && original.nextFromFinal < 0);
+  assert.equal(formatResponse(original, 'nextFromFinal'), '-<0.0001 bp');
+  for (const permutation of [[...prints].reverse(), [prints[2]!, prints[0]!, prints[3]!, prints[1]!]]) {
+    const { prints: rows, ...permuted } = analyze(series(permutation, 20n * NS), 10)[0]!;
+    assert.equal(rows.length, 3);
+    assert.deepEqual(permuted, evidence);
+  }
+});
+
+test('native final-group time is its admission frontier, with original receipts retained only as evidence', () => {
+  const reference = (received: bigint) => ({
+    session_id: 'session', clock_id: 'clock', ingest_ordinal: received.toString(), event_index: '0',
+    receive_mono_ns: received.toString(), receive_wall_ns: '1800000000000000000', exchange_event_wall_ns: null,
+  });
+  const prints: Print[] = [print(1), { ...print(9, '2', 'buy', '102'), asof: reference(6n * NS) },
+    { ...print(9, '1', 'sell', '99'), asof: reference(8n * NS) }];
+  const bin = analyze({ ...series(prints, 9n * NS + 1n), basis: 'mono' }, 10)[0]!;
+  assert.equal(bin.closed, false);
+  assert.equal(bin.finalTime, 9n * NS);
+  assert.equal(bin.finalVolume, '3');
+  assert.equal(bin.finalVwap, '101');
+  assert.equal(bin.prints[1]!.asof, prints[1]!.asof);
+  assert.equal(bin.prints[2]!.asof, prints[2]!.asof);
+  assert.equal(bin.nextFromFinal, null);
+  assert.equal(analyze({ ...series(prints, 9n * NS), basis: 'mono' }, 10)[0]!.finalTime, NS);
+});
+
+test('final benchmarks and later responses keep side, continuity, positive-volume and closure fences', () => {
+  const valid = [print(1), print(9, '2', 'buy', '101'), print(11, '3', 'buy', '102')];
+  const invalidEvents: Series[] = [
+    series([print(1), print(9, '2', 'unknown', '101'), valid[2]!], 20n * NS),
+    series([print(1), print(9, '2', 'buy', '101', 'other'), valid[2]!], 20n * NS),
+    series([print(1, '0'), print(9, '0'), valid[2]!], 20n * NS),
+    { ...series(valid, 20n * NS), flowGaps: [[8n * NS, 10n * NS]] },
+    { ...series(valid, 20n * NS), flowSegments: [{ t: NS, segment: 'a' }, { t: 8n * NS, segment: 'b' }] },
+  ];
+  for (const input of invalidEvents) {
+    const event = analyze(input, 10)[0]!;
+    assert.equal(event.finalTime, 9n * NS);
+    assert.equal(event.finalVwap, null);
+    assert.equal(event.finalVolume, null);
+    assert.equal(event.after, null);
+    assert.equal(event.nextFromFinal, null);
+  }
+  for (const next of [print(11, '3', 'unknown'), print(11, '0'), print(11, '3', 'buy', '102', 'other')]) {
+    const event = analyze(series([...valid.slice(0, 2), next], 20n * NS), 10)[0]!;
+    assert.equal(event.finalVwap, '101');
+    assert.equal(event.finalVolume, '2');
+    assert.equal(event.after, null);
+    assert.equal(event.nextFromFinal, null);
+  }
+  const zeroFinal = analyze(series([print(1), print(9, '0'), valid[2]!], 20n * NS), 10)[0]!;
+  assert.equal(zeroFinal.finalTime, 9n * NS);
+  assert.equal(zeroFinal.finalVolume, null);
+  assert.equal(zeroFinal.finalVwap, null);
+  assert.notEqual(zeroFinal.after, null);
+  assert.equal(zeroFinal.nextFromFinal, null);
+  const empty = analyze(series([], 10n * NS), 10)[0]!;
+  assert.equal(empty.finalTime, null);
+  assert.equal(empty.finalVolume, null);
+  assert.equal(empty.finalVwap, null);
+  const partial = analyze(series(valid, 20n * NS, NS), 10)[0]!;
+  assert.equal(partial.finalVwap, '101');
+  assert.equal(partial.finalVolume, '2');
+  assert.equal(partial.closed, false);
+  assert.equal(partial.after, null);
+  assert.equal(partial.nextFromFinal, null);
+  const lossInNext = analyze({ ...series(valid, 20n * NS), flowGaps: [[15n * NS, 20n * NS]] }, 10)[0]!;
+  assert.equal(lossInNext.after, null);
+  assert.equal(lossInNext.nextFromFinal, null);
+  const atBoundary = { ...series(valid, 20n * NS),
+    flowGaps: [[20n * NS, 30n * NS]] as const, flowSegments: [{ t: 20n * NS, segment: 'other' }] };
+  assert.deepEqual(analyze(atBoundary, 10), analyze(series(valid, 20n * NS), 10));
+});
+
+test('closed evidence is invariant under every supported-width prefix and partial-group rewind', () => {
+  for (const seconds of [5, 10, 15, 30]) {
+    const width = BigInt(seconds) * NS;
+    const prints = Array.from({ length: 8 }, (_, index) => [
+      print(index * seconds + 1, '2', 'buy', String(100 + index)),
+      print(index * seconds + 2, '1', 'sell', String(101 + index)),
+      print(index * seconds + 2, '2', 'buy', String(102 + index)),
+    ]).flat();
+    const input = series(prints, 8n * width);
+    const complete = analyze(input, seconds);
+    for (const bin of complete) {
+      const { after, nextFromFinal, ...evidence } = bin;
+      const prefix = analyze({ ...input, end: bin.end }, seconds).at(-1)!;
+      assert.deepEqual(prefix, { ...evidence, after: null, nextFromFinal: null });
+      const atGroup = bin.start + 2n * NS;
+      const before = analyze({ ...input, end: atGroup }, seconds).at(-1)!;
+      const admitted = analyze({ ...input, end: atGroup + 1n }, seconds).at(-1)!;
+      assert.equal(before.prints.length, 1);
+      assert.equal(before.finalTime, bin.start + NS);
+      assert.equal(before.finalVolume, '2');
+      assert.equal(before.response, null);
+      assert.equal(admitted.prints.length, 3);
+      assert.equal(admitted.finalTime, atGroup);
+      assert.equal(admitted.finalVolume, '3');
+      assert.equal(admitted.finalVwap, bin.finalVwap);
+      assert.equal(admitted.response, bin.response);
+      assert.equal(admitted.after, null);
+      assert.equal(admitted.nextFromFinal, null);
+      assert.equal(admitted.multiple, null);
+      assert.equal(admitted.burst, false);
+      assert.equal(admitted.stalled, false);
+      assert.equal(admitted.fading, false);
+      assert.deepEqual(analyze({ ...input, end: atGroup }, seconds).at(-1), before);
+      if (bin.end < input.end) {
+        assert.notEqual(after, null);
+        assert.notEqual(nextFromFinal, null);
+      }
+    }
+  }
+});
+
+test('CVD records observed intersection and preserves the accumulation cause throughout each run', () => {
+  const prints = [print(4, '2'), print(11, '3', 'sell'), print(21, '4')];
+  const partial = analyze(series(prints, 30n * NS, 3n * NS + 123n), 10);
+  assert.deepEqual(partial.map(bin => [bin.cvd, bin.cvdStart, bin.cvdReason]), [
+    ['2', 3n * NS + 123n, 'partial_start'], ['-1', 3n * NS + 123n, 'partial_start'],
+    ['3', 3n * NS + 123n, 'partial_start'],
+  ]);
+  const observed = analyze({ ...series(prints, 30n * NS), observedStart: 3n * NS + 456n }, 10);
+  assert.equal(observed[0]!.cvdStart, 3n * NS + 456n);
+  assert.equal(observed[0]!.cvdReason, 'partial_start');
+  assert.equal(observed[0]!.closed, false);
+  const full = analyze(series(prints, 30n * NS), 10);
+  assert.deepEqual(full.map(bin => [bin.cvdStart, bin.cvdReason]), [
+    [0n, 'extract_start'], [0n, 'extract_start'], [0n, 'extract_start'],
+  ]);
+  const native = analyze({ ...series(prints, 30n * NS), basis: 'mono' }, 10);
+  assert.equal(native[0]!.cvdReason, 'window_start');
+  assert.equal(native[2]!.cvdStart, 0n);
+  const priorLoss = analyze({ ...series(prints, 30n * NS, 3n * NS), flowGaps: [[0n, 3n * NS]] }, 10);
+  assert.deepEqual(priorLoss, analyze(series(prints, 30n * NS, 3n * NS), 10));
+});
+
+test('every invalid CVD bin reports its own cause and resets the next valid run without bridging', () => {
+  const input = series([
+    print(1, '2'), print(31, '3'), print(41, '1', 'unknown'), print(51, '4'),
+    print(61, '0'), print(71, '5'), print(81, '1', 'buy', '100', ''),
+    print(91, '6'), print(101, '1'), print(102, '1', 'buy', '100', 'b'),
+    print(111, '7', 'buy', '100', 'b'), print(121, '8'), print(131, '1', 'unknown'),
+  ], 140n * NS);
+  const bins = analyze({ ...input, flowGaps: [[10n * NS, 20n * NS], [130n * NS, 140n * NS]] }, 10);
+  assert.deepEqual(bins.map(bin => [bin.cvd, bin.cvdStart, bin.cvdReason]), [
+    ['2', 0n, 'extract_start'],
+    [null, null, 'continuity_gap'],
+    [null, null, 'empty_bin'],
+    ['3', 30n * NS, 'prior_bin_empty'],
+    [null, null, 'unknown_side'],
+    ['4', 50n * NS, 'unknown_side'],
+    [null, null, 'zero_volume'],
+    ['5', 70n * NS, 'zero_volume'],
+    [null, null, 'continuity_gap'],
+    ['6', 90n * NS, 'continuity_gap'],
+    [null, null, 'segment_change'],
+    ['7', 110n * NS, 'segment_change'],
+    ['8', 120n * NS, 'segment_change'],
+    [null, null, 'continuity_gap'],
+  ]);
+  assert.equal(bins[10]!.volume, '2');
+  assert.equal(bins[10]!.delta, '2');
+  assert.equal(bins[13]!.volume, '1');
+  const rewind = analyze({ ...input, end: 40n * NS, flowGaps: [[10n * NS, 20n * NS]] }, 10);
+  assert.deepEqual(rewind.map(bin => [bin.cvd, bin.cvdStart, bin.cvdReason]),
+    bins.slice(0, 4).map(bin => [bin.cvd, bin.cvdStart, bin.cvdReason]));
+});
+
+test('the display cap does not carry hidden CVD through an invalid oldest visible bin', () => {
+  const prints = Array.from({ length: 130 }, (_, index) => print(index * 10 + 1));
+  const input = series(prints, 1300n * NS);
+  const bins = analyze({ ...input, flowGaps: [[100n * NS, 110n * NS]] }, 10);
+  assert.equal(bins[0]!.cvd, null);
+  assert.equal(bins[0]!.cvdStart, null);
+  assert.equal(bins[0]!.cvdReason, 'continuity_gap');
+  assert.equal(bins[1]!.cvd, '1');
+  assert.equal(bins[1]!.cvdStart, 110n * NS);
+  assert.equal(bins[1]!.cvdReason, 'continuity_gap');
+  const noPrints = analyze(series(prints.filter(row => row.t !== 101n * NS), 1300n * NS), 10);
+  assert.equal(noPrints[0]!.cvdReason, 'empty_bin');
+  assert.equal(noPrints[1]!.cvd, '1');
+  assert.equal(noPrints[1]!.cvdStart, 110n * NS);
+  assert.equal(noPrints[1]!.cvdReason, 'prior_bin_empty');
+});
+
+test('Reservoir ETH distinguishes a five-second empty-bin restart from extract signed flow', () => {
+  const study = parseStudy(readFileSync(new URL('./history/reservoir.json', import.meta.url), 'utf8'));
+  const market = study.markets.find(market => market.symbol === 'ETH')!;
+  const view = studyAt(market, Date.UTC(2026, 10, 17, 4, 9, 49, 999));
+  const input = studySeries(view);
+  const narrow = analyze(input, 5), wide = analyze(input, 10);
+  const anchor = BigInt(Date.UTC(2026, 10, 17, 4, 9, 40)) * 1_000_000n;
+  const empty = narrow.find(bin => bin.end === anchor)!;
+  assert.equal(empty.prints.length, 0);
+  assert.equal(empty.cvd, null);
+  assert.equal(empty.cvdStart, null);
+  assert.equal(empty.cvdReason, 'empty_bin');
+  assert.equal(narrow.at(-1)!.cvd, '0.7276');
+  assert.equal(narrow.at(-1)!.cvdStart, anchor);
+  assert.equal(narrow.at(-1)!.cvdReason, 'prior_bin_empty');
+  assert.equal(wide.at(-1)!.cvd, '-286.6875');
+  assert.equal(view.flow.at(-1)!.cumulative, '-286.6875');
+  assert.equal(wide.at(-1)!.cvdStart, input.start);
+  assert.equal(wide.at(-1)!.cvdReason, 'extract_start');
+});
+
+test('Reservoir BTC alternate references remain gated at the inclusive historical millisecond cutoff', () => {
+  const study = parseStudy(readFileSync(new URL('./history/reservoir.json', import.meta.url), 'utf8'));
+  const market = study.markets.find(market => market.symbol === 'BTC')!;
+  const at = (second: number, ms: number) => studySeries(studyAt(market, Date.UTC(2026, 10, 17, 4, 8, second, ms)));
+  const start = BigInt(Date.UTC(2026, 10, 17, 4, 8, 40)) * 1_000_000n;
+  const eventAt = (input: Series) => analyze(input, 10).find(bin => bin.start === start)!;
+  const event = eventAt(at(49, 999));
+  assert.equal(event.closed, true);
+  assert.equal(event.finalTime, BigInt(Date.UTC(2026, 10, 17, 4, 8, 48, 52)) * 1_000_000n);
+  assert.equal(event.finalVolume, '0.00025');
+  assert.equal(event.finalVwap, '64923');
+  assert.equal(formatResponse(event, 'response'), '+0.4438 bp');
+  assert.equal(event.after, null);
+  assert.equal(event.nextFromFinal, null);
+  assert.deepEqual(eventAt(at(59, 998)), event);
+  const complete = eventAt(at(59, 999));
+  assert.equal(formatResponse(complete, 'after'), '+0.4646 bp');
+  assert.equal(formatResponse(complete, 'nextFromFinal'), '+0.0203 bp');
+  const { after, nextFromFinal, ...evidence } = complete;
+  assert.notEqual(after, nextFromFinal);
+  assert.deepEqual({ ...evidence, after: null, nextFromFinal: null }, event);
+  assert.deepEqual(eventAt(at(49, 999)), event);
+});
+
+test('same-clock A to B to A boundaries reset CVD even without an intervening empty bin', () => {
+  const input = { ...series([print(1, '2'), print(11, '3', 'sell', '100', 'b'), print(21, '4')], 30n * NS),
+    basis: 'mono' as const };
+  const bins = analyze(input, 10);
+  assert.deepEqual(bins.map(bin => [bin.cvd, bin.cvdStart, bin.cvdReason]), [
+    ['2', 0n, 'window_start'], ['-3', 10n * NS, 'segment_change'], ['4', 20n * NS, 'segment_change'],
+  ]);
+  assert.ok(bins.every(bin => bin.after === null && bin.nextFromFinal === null));
+  assert.deepEqual(analyze({ ...input, end: 10n * NS }, 10)[0], bins[0]);
+});
+
+test('response labels compare exact weighted movements at the signed sub-display boundary', () => {
+  for (const [size, sub] of [
+    ['9999.000000000001', true],
+    ['9999', false],
+    ['9998.999999999999', false],
+  ] as const) {
+    for (const [price, sign] of [['100.01', '+'], ['99.99', '-']] as const) {
+      const last = [print(2, size, 'buy', '100'), print(2, '1', 'buy', price)];
+      const inBin = analyze(series([print(1), ...last], 10n * NS), 10)[0]!;
+      const following = analyze(series([print(1), ...last.map(row => ({ ...row, t: row.t + 10n * NS }))],
+        20n * NS), 10)[0]!;
+      const label = `${sign}${sub ? '<0.0001' : '0.0001'} bp`;
+      assert.equal(formatResponse(inBin, 'response'), label);
+      assert.equal(formatResponse(following, 'after'), label);
+      assert.equal(formatResponse(following, 'nextFromFinal'), label);
+      assert.equal(inBin.responseSubDisplay === true, sub);
+      assert.equal(following.afterSubDisplay === true, sub);
+      assert.equal(following.nextFromFinalSubDisplay === true, sub);
+      assert.equal(inBin.stalled, false);
+    }
+  }
+  const recurring = analyze(series([print(1), print(2, '2', 'buy', '100'), print(2, '1', 'buy', '100.01')],
+    10n * NS), 10)[0]!;
+  assert.equal(formatResponse(recurring, 'response'), '+0.3333 bp');
+  assert.equal(formatResponse(analyze(series([print(1), print(2)], 10n * NS), 10)[0]!, 'response'), '0.0000 bp');
+});
+
+test('response and elapsed labels preserve tiny signs and bigint duration precision', () => {
+  const example = analyze(series([print(1), print(2, '1', 'buy', '100.00464567')], 10n * NS), 10)[0]!;
+  assert.equal(formatResponse({ ...example, response: null }, 'response'), 'Unavailable');
+  assert.equal(formatResponse({ ...example, response: 0 }, 'response'), '0.0000 bp');
+  assert.equal(formatResponse({ ...example, response: -0 }, 'response'), '0.0000 bp');
+  assert.equal(formatResponse(example, 'response'), '+0.4646 bp');
+  assert.equal(formatResponse({ ...example, response: -0.197567 }, 'response'), '-0.1976 bp');
+  assert.equal(elapsedLabel(4_100_000_000n), '4.100s');
+  assert.equal(elapsedLabel(0n), '0.000s');
+  assert.equal(elapsedLabel(999_999n), '<0.001s');
+  assert.equal(elapsedLabel(-1n), '-<0.001s');
+  const epoch = 10n ** 80n;
+  assert.equal(elapsedLabel(epoch + 4_100_999_999n - epoch), '4.100s');
+  assert.equal(elapsedLabel(epoch + 123_000_000n), `${epoch / NS}.123s`);
+  const tiny = analyze(series([print(1, '1', 'buy', '1e400'),
+    print(2, '1', 'buy', `${10n ** 400n + 1n}`)], 10n * NS), 10)[0]!;
+  assert.ok(tiny.response !== null && tiny.response > 0);
+  assert.equal(formatResponse(tiny, 'response'), '+<0.0001 bp');
 });
 
 test('pathological decimal exponents are rejected before allocating giant integers', () => {

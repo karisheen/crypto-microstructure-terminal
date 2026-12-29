@@ -5,12 +5,13 @@ import type { Study } from '../src/history/study-model';
 import { test } from './display-fixture';
 
 // Real Chromium, packaged display and licensed/authored observations only. Browser
-// evaluation below reads storage, layout and scroll positions; it never seeds them.
+// evaluation below reads rendered evidence, storage, layout and scroll positions; it never seeds them.
 const study = JSON.parse(readFileSync(new URL('../src/history/reservoir.json', import.meta.url), 'utf8')) as Study;
 const btc = study.markets.find(market => market.symbol === 'BTC')!;
 const initial = Date.UTC(2026, 10, 17, 4, 9, 31);
 const primary = 'hyperliquid:info:perpetual:BTC';
 const time = (ms: number) => new Date(ms).toISOString().slice(11, 19);
+const sampleTime = (ms: number) => new Date(ms).toISOString().slice(11, 23).replace(/0+$/, '').replace(/\.$/, '');
 const interval = (start: number, seconds = 10) => `${time(start)}–${time(start + seconds * 1000)}`;
 const event = (lab: Locator, start: number, seconds = 10) => lab.getByRole('button', {
   name: `Inspect interval ${interval(start, seconds)}`, exact: true,
@@ -18,6 +19,13 @@ const event = (lab: Locator, start: number, seconds = 10) => lab.getByRole('butt
 const recall = (lab: Locator, start: number, seconds = 10) => lab.getByRole('button', {
   name: `Recall interval ${interval(start, seconds)}`, exact: true,
 });
+const comparisonCells = (comparison: Locator, label: string, includeHidden = false) => comparison.getByRole('row', { includeHidden })
+  // Hidden headers need their retained text, not a visibility-dependent accessible name.
+  .filter({ has: comparison.page().getByRole('rowheader', { includeHidden })
+    .and(comparison.page().getByText(label, { exact: true })) })
+  .getByRole('cell', { includeHidden });
+const evidenceValue = (evidence: Locator, label: string) => evidence.locator('dl > div')
+  .filter({ has: evidence.page().getByText(label, { exact: true }) }).locator('dd');
 
 async function json<T>(api: APIRequestContext, path: string): Promise<T> {
   const response = await api.get(path, { timeout: 2000, maxRedirects: 0 });
@@ -44,7 +52,12 @@ async function historical(terminal: Page, api: APIRequestContext) {
   await terminal.close();
   await expect.poll(() => owners(api)).toEqual([]);
   const page = await context.newPage();
-  const requests: string[] = [], sockets: string[] = [];
+  const requests: string[] = [], sockets: string[] = [], titleDiagnostics: string[] = [];
+  page.on('console', message => {
+    if ((message.type() === 'warning' || message.type() === 'error') && /title/i.test(message.text())) {
+      titleDiagnostics.push(message.text());
+    }
+  });
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
     if (path.startsWith('/api/')) requests.push(`${request.method()} ${path}`);
@@ -63,13 +76,34 @@ async function historical(terminal: Page, api: APIRequestContext) {
   await expect(lab.getByRole('region', { name: 'Executed footprint', exact: true })).toBeVisible();
   await expect(lab.getByRole('region', { name: 'Flow timeline', exact: true })).toBeVisible();
   await expect(lab.getByRole('complementary', { name: 'Event investigation', exact: true })).toBeVisible();
-  return { page, root, lab, requests, sockets, stored };
+  return { page, root, lab, requests, sockets, stored, titleDiagnostics };
 }
 
 async function horizontalContainment(page: Page) {
   await expect.poll(() => page.evaluate(() =>
     document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1
   )).toBe(true);
+}
+
+async function expectUnclipped(locator: Locator) {
+  await expect.poll(() => locator.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    let left = 0, top = 0, right = window.innerWidth, bottom = window.innerHeight;
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent), rect = parent.getBoundingClientRect();
+      if (/auto|scroll|hidden|clip/.test(style.overflowX)) {
+        left = Math.max(left, rect.left + parent.clientLeft);
+        right = Math.min(right, rect.left + parent.clientLeft + parent.clientWidth);
+      }
+      if (/auto|scroll|hidden|clip/.test(style.overflowY)) {
+        top = Math.max(top, rect.top + parent.clientTop);
+        bottom = Math.min(bottom, rect.top + parent.clientTop + parent.clientHeight);
+      }
+    }
+    return bounds.width > 0 && bounds.height > 0
+      && bounds.left >= left - 0.5 && bounds.right <= right + 0.5
+      && bounds.top >= top - 0.5 && bounds.bottom <= bottom + 0.5;
+  }), `Full bounds of ${locator} must fit inside the viewport and every clipping ancestor`).toBe(true);
 }
 
 async function containedWheel(page: Page, lab: Locator) {
@@ -238,11 +272,14 @@ test('rewind and market changes fence bookmarks; sparse depth stays sampled and 
   expect(admitted.length).toBeGreaterThan(1);
   // Only discrete authored samples are selectable; a long gap does not invent books.
   await expect(sample.getByRole('option').filter({ hasText: /^#\d+ · / })).toHaveCount(admitted.length);
+  await expect(sample.getByRole('option')).toHaveText(admitted.map((book, index) => `#${index + 1} · ${sampleTime(book[0])}`));
   for (const [index, book] of admitted.entries()) {
-    await sample.selectOption({ label: `#${index + 1} · ${time(book[0])}` });
+    const label = `#${index + 1} · ${sampleTime(book[0])}`;
+    await sample.selectOption({ label });
+    await expect(sample.locator('option:checked')).toHaveText(label);
     const evidence = depth.getByLabel('Selected depth evidence', { exact: true });
     await expect(evidence).toContainText((BigInt(book[0]) * 1_000_000n).toString());
-    await expect(evidence).toContainText(book[1]);
+    await expect(evidence).toContainText(`block ${book[1]}`);
   }
   await lab.getByRole('button', { name: 'Footprint', exact: true }).click();
   await expect(lab.getByRole('region', { name: 'Executed footprint', exact: true })).toBeVisible();
@@ -280,7 +317,7 @@ test('rewind and market changes fence bookmarks; sparse depth stays sampled and 
 });
 
 test('a prior depth sample changes price without changing the selected event interval', async ({ display }) => {
-  const { page, lab } = await historical(display.page, display.api);
+  const { page, lab, titleDiagnostics } = await historical(display.page, display.api);
   const starts = [...new Set(btc.trades.map(print => Math.floor(print[0] / 10_000) * 10_000))];
   const start = starts.find(start => {
     const book = btc.books.filter(book => book[0] >= study.startMs && book[0] < start + 10_000).at(-1);
@@ -295,7 +332,10 @@ test('a prior depth sample changes price without changing the selected event int
   const price = depth.getByRole('combobox', { name: 'Depth evidence price', exact: true });
   const evidence = depth.getByRole('region', { name: 'Selected depth evidence', exact: true });
   const sampleValue = await sample.inputValue();
-  await expect(sample.locator('option:checked')).toHaveText(new RegExp(` · ${time(book[0])}$`));
+  const bookIndex = btc.books.filter(book => book[0] >= study.startMs && book[0] <= initial).indexOf(book);
+  await expect(sample.locator('option:checked')).toHaveText(`#${bookIndex + 1} · ${sampleTime(book[0])}`);
+  await expect(evidence).toContainText((BigInt(book[0]) * 1_000_000n).toString());
+  await expect(evidence).toContainText(`block ${book[1]}`);
   const original = await price.inputValue();
   const options = await price.getByRole('option').evaluateAll(options => options.map(option => ({
     value: (option as HTMLOptionElement).value, label: option.textContent!,
@@ -311,6 +351,12 @@ test('a prior depth sample changes price without changing the selected event int
   ].find(level => next.label === `${level.price} ${btc.quote} · ${level.side}`)!;
   expect(level).toBeDefined();
   await expect(evidence).toContainText(`${level.side} price ${level.price} ${btc.quote} · resting size ${level.size} base units`);
+  const titles = await depth.locator('svg title').allTextContents();
+  expect(titles).toContain(`${sampleTime(book[0])} · observed sample`);
+  expect(titles).toEqual(expect.arrayContaining([expect.stringContaining(
+    `${level.side} · price ${level.price} ${btc.quote} · size ${level.size} base units · ${sampleTime(book[0])}`,
+  )]));
+  expect(titleDiagnostics).toEqual([]);
   await expect(sample).toHaveValue(sampleValue);
   await expect(event(lab, start!)).toHaveAttribute('aria-pressed', 'true');
 
@@ -358,12 +404,20 @@ test('comparison responses use observed prints and lose future evidence on rewin
   };
   const bp = (from: WeightedPrice, to: WeightedPrice) => {
     const numerator = 10_000n * (to.notional * from.volume - from.notional * to.volume);
-    const value = Number(numerator) / Number(from.notional * to.volume);
-    return `${value > 0 ? '+' : ''}${value.toFixed(2)} bp`;
+    if (numerator === 0n) return '0.0000 bp';
+    const denominator = from.notional * to.volume;
+    const magnitude = numerator < 0n ? -numerator : numerator;
+    const digits = magnitude * 10_000n < denominator
+      ? '<0.0001' : (Number(magnitude) / Number(denominator)).toFixed(4);
+    return `${numerator > 0n ? '+' : '-'}${digits} bp`;
+  };
+  const finalGroup = (start: number, cursor: number) => {
+    const rows = prints(start, cursor);
+    return vwap(rows.filter(row => row[0] === rows.at(-1)![0]));
   };
   const response = (start: number, cursor: number) => {
     const rows = prints(start, cursor);
-    return bp(vwap(rows.filter(row => row[0] === rows[0]![0])), vwap(rows.filter(row => row[0] === rows.at(-1)![0])));
+    return bp(vwap(rows.filter(row => row[0] === rows[0]![0])), finalGroup(start, cursor));
   };
   await root.locator('summary').filter({ hasText: /^Set time$/ }).click();
   const clock = root.getByLabel('Historical clock', { exact: true });
@@ -373,10 +427,9 @@ test('comparison responses use observed prints and lose future evidence on rewin
   await lab.getByRole('button', { name: 'Bookmark interval', exact: true }).click();
   await event(lab, b).click();
   const comparison = lab.getByRole('region', { name: 'Interval comparison', exact: true });
-  const responses = comparison.getByRole('row')
-    .filter({ has: page.getByRole('rowheader', { name: 'In-bin response', exact: true }) }).getByRole('cell');
-  const laterResponses = comparison.getByRole('row')
-    .filter({ has: page.getByRole('rowheader', { name: 'Later response', exact: true }) }).getByRole('cell');
+  const responses = comparisonCells(comparison, 'In-bin response');
+  const laterResponses = comparisonCells(comparison, 'Event VWAP → next VWAP');
+  const finalResponses = comparisonCells(comparison, 'Final group → next VWAP');
   for (const [step, cursor] of [pending, closed, pending].entries()) {
     if (step > 0) await clock.fill(new Date(cursor).toISOString().slice(11, 23));
     await expect(root.getByRole('slider', { name: 'Historical time', exact: true })).toHaveValue(String(cursor));
@@ -387,8 +440,375 @@ test('comparison responses use observed prints and lose future evidence on rewin
       cursor === closed ? bp(vwap(prints(a!, cursor)), vwap(prints(b, cursor))) : 'Pending · next interval has not closed',
       cursor === closed ? 'Pending · next interval has not closed' : 'Pending · selected interval is partial',
     ]);
+    await expect(finalResponses).toHaveText([
+      cursor === closed ? bp(finalGroup(a!, cursor), vwap(prints(b, cursor))) : 'Pending · next interval has not closed',
+      cursor === closed ? 'Pending · next interval has not closed' : 'Pending · selected interval is partial',
+    ]);
   }
   await page.close();
+});
+
+test('bundled BTC bursts distinguish both later benchmarks and exclusive-cutoff ages through hidden-panel rewind', async ({ display }) => {
+  const { page, root, lab, requests, sockets, stored, titleDiagnostics } = await historical(display.page, display.api);
+  const a = Date.UTC(2026, 10, 17, 4, 8, 10), b = Date.UTC(2026, 10, 17, 4, 8, 40);
+  const evidence = lab.getByRole('region', { name: 'Selected interval evidence', exact: true, includeHidden: true });
+  const comparison = lab.getByRole('region', { name: 'Interval comparison', exact: true, includeHidden: true });
+  const compare = lab.getByRole('button', { name: `Compare interval ${interval(a)}`, exact: true });
+  await event(lab, a).click();
+  await expect(evidence.getByRole('heading', { level: 3 })).toHaveText(interval(a));
+  await expect(evidenceValue(evidence, 'In-bin response')).toHaveText('-0.1540 bp');
+  await expect(evidenceValue(evidence, 'Final group age')).toContainText('1.979s');
+  await lab.getByRole('button', { name: 'Bookmark interval', exact: true }).click();
+  await event(lab, b).click();
+  await expect(evidence.getByRole('heading', { level: 3 })).toHaveText(interval(b));
+  await expect(comparison.getByRole('table')).toHaveCount(1);
+  await expect(comparison.getByRole('columnheader')).toHaveText([
+    'Measure', /^A · bookmark\s*04:08:10–\s*04:08:20$/, /^B · selection\s*04:08:40–\s*04:08:50$/,
+  ]);
+  await expect(comparisonCells(comparison, 'Prints')).toHaveText(['32', '29']);
+  await expect(comparisonCells(comparison, 'Known delta (BTC)')).toHaveText(['-4.99182', '-6.11926']);
+  await expect(comparisonCells(comparison, 'Volume multiple')).toHaveText(['2.54×', '2.69×']);
+  await expect(comparisonCells(comparison, 'In-bin response')).toHaveText(['-0.1540 bp', '+0.4438 bp']);
+  await expect(comparisonCells(comparison, 'Event VWAP → next VWAP')).toHaveText(['-0.1976 bp', '+0.4646 bp']);
+  await expect(comparisonCells(comparison, 'Final group → next VWAP')).toHaveText(['-0.1748 bp', '+0.0203 bp']);
+  await expect(comparisonCells(comparison, 'Final group age')).toContainText(['1.979s', '1.948s']);
+  await expect(comparison.locator('.flow-invest-note').filter({ hasText: /^In-bin response/ }))
+    .toContainText(/In-bin response[^.]*first → last timestamp-group VWAP/);
+  await expect(evidence.getByRole('definition', { includeHidden: true })).toHaveCount(0);
+  const inputs = comparison.locator('details.flow-invest-inputs');
+  const inputToggle = inputs.locator(':scope > summary');
+  await inputToggle.click();
+  await expect(inputs).toHaveAttribute('open', '');
+  await expect(comparisonCells(inputs, 'Buy (BTC)')).toHaveText(['1.04561', '0.055']);
+  await expect(comparisonCells(inputs, 'Sell (BTC)')).toHaveText(['6.03743', '6.17426']);
+  await expect(comparisonCells(inputs, 'Volume (BTC)')).toHaveText(['7.08304', '6.22926']);
+  await expect(evidenceValue(inputs, 'Final group · ns')).toHaveText([
+    (BigInt(a + 8_021) * 1_000_000n).toString(), (BigInt(b + 8_052) * 1_000_000n).toString(),
+  ]);
+  await expect(evidenceValue(inputs, 'Final group age · ns')).toHaveText(['1979000000', '1948000000']);
+  await expect(evidenceValue(inputs, 'Final group VWAP · derived decimal')).toHaveText(['64930', '64923']);
+  await inputToggle.click();
+  await expect(inputs).not.toHaveAttribute('open');
+  await expect(comparison.getByRole('table')).toHaveCount(1);
+  await expect(comparisonCells(comparison, 'Buy (BTC)')).toHaveCount(0);
+
+  const flow = lab.getByRole('region', { name: 'Flow timeline', exact: true })
+    .getByRole('slider', { name: 'Inspect flow interval', exact: true });
+  await flow.focus();
+  await flow.press('ArrowLeft');
+  await expect(flow).toBeFocused();
+  await expect(evidence.getByRole('heading', { level: 3 })).toHaveText(interval(b - 10_000));
+  await flow.press('ArrowRight');
+  await expect(flow).toBeFocused();
+  await expect(flow).toHaveAttribute('aria-valuetext', new RegExp(interval(b)));
+  await expect(event(lab, b)).toHaveAttribute('aria-pressed', 'true');
+  await expect(evidence.getByRole('heading', { level: 3 })).toHaveText(interval(b));
+  const intervalTitle = flow.locator('title').filter({ hasText: /^04:08:40–04:08:50 UTC;/ });
+  await expect(intervalTitle).toContainText('known-side delta -6.11926');
+  await expect(intervalTitle).toContainText('volume 6.22926 base');
+  await expect(flow.locator(':scope > title')).toContainText(interval(b));
+
+  await compare.focus();
+  await compare.press('Enter');
+  await expect(comparison).toBeFocused();
+
+  await root.locator('summary').filter({ hasText: /^Set time$/ }).click();
+  const clock = root.getByLabel('Historical clock', { exact: true });
+  const transport = root.getByRole('slider', { name: 'Historical time', exact: true });
+  const pending = 'Pending · next interval has not closed';
+  const assertComparison = async (closed: boolean, hidden = false) => {
+    // A's next interval is already closed. Only B's later evidence is pending;
+    // absence must not be rendered as a measured zero or as in-bin response.
+    // One DOM read binds every measured row to the same render. Read hidden
+    // header text directly; accessible names can omit concealed descendants.
+    await expect.poll(() => comparison.getByRole('row', { includeHidden: hidden }).evaluateAll(rows => {
+      const values: Record<string, string[]> = {};
+      for (const row of rows) {
+        const label = row.querySelector('th[scope="row"]');
+        if (!label) continue;
+        const cells = values[label.textContent!.trim()] ??= [];
+        for (const cell of row.querySelectorAll(':scope > td')) cells.push(cell.textContent!.trim());
+      }
+      return values;
+    })).toMatchObject({
+      'Event VWAP → next VWAP': ['-0.1976 bp', closed ? '+0.4646 bp' : pending],
+      'Final group → next VWAP': ['-0.1748 bp', closed ? '+0.0203 bp' : pending],
+      'In-bin response': ['-0.1540 bp', '+0.4438 bp'],
+      'Final group age': ['1.979s', '1.948s'],
+      'Prints': ['32', '29'],
+      'Known delta (BTC)': ['-4.99182', '-6.11926'],
+      'Volume multiple': ['2.54×', '2.69×'],
+    });
+    await expect(evidence.getByRole('definition', { includeHidden: true })).toHaveCount(0);
+    await expect(evidence.getByRole('heading', { level: 3, includeHidden: hidden })).toHaveText(interval(b));
+  };
+  const assertSelected = async (closed: boolean, hidden = false) => {
+    await expect(comparison).toHaveCount(0);
+    await expect.poll(() => evidence.getByRole('term', { includeHidden: hidden }).evaluateAll(terms => {
+      const values: Record<string, (string | undefined)[]> = {};
+      for (const term of terms) {
+        const definitions = values[term.textContent!.trim()] ??= [];
+        definitions.push(term.nextElementSibling?.textContent?.trim());
+      }
+      return values;
+    })).toMatchObject({
+      'Event VWAP → next VWAP': [closed ? '+0.4646 bp' : pending],
+      'Final group → next VWAP': [closed ? '+0.0203 bp' : pending],
+      'In-bin response': ['+0.4438 bp'],
+      'Final group age': ['1.948s'],
+      'Prints': ['29'],
+      'Known delta · BTC': ['-6.11926'],
+      'Volume multiple': ['2.69×'],
+      'Buy · BTC': ['0.055'],
+      'Sell · BTC': ['6.17426'],
+      'Volume · BTC': ['6.22926'],
+    });
+    await expect(evidence.getByRole('heading', { level: 3, includeHidden: hidden })).toHaveText(interval(b));
+  };
+  const reopenComparison = async () => {
+    await compare.press('Enter');
+    await expect(comparison).toBeFocused();
+    await expect(compare).toHaveAttribute('aria-pressed', 'true');
+  };
+  for (const cursor of [b + 9_999, b + 19_998, b + 19_999, b + 19_998]) {
+    await clock.fill(new Date(cursor).toISOString().slice(11, 23));
+    await expect(transport).toHaveValue(String(cursor));
+    await expect(root.getByTestId('study-playhead')).toHaveAttribute('datetime', new Date(cursor).toISOString());
+    const closed = cursor === b + 19_999;
+    await assertComparison(closed);
+    await comparison.getByRole('button', { name: 'Close interval comparison', exact: true }).click();
+    await expect(compare).toBeFocused();
+    await assertSelected(closed);
+    await reopenComparison();
+    await assertComparison(closed);
+  }
+
+  // Hidden retained panels must rejoin the current prefix in both comparison
+  // and single-view states, including concealed DOM before either reopens.
+  const investigationToggle = lab.getByRole('button', { name: 'Investigation', exact: true });
+  const timelineToggle = lab.getByRole('button', { name: 'Timeline', exact: true });
+  for (const comparing of [true, false]) {
+    await clock.fill('04:08:59.999');
+    await expect(transport).toHaveValue(String(b + 19_999));
+    if (!comparing) {
+      await comparison.press('Escape');
+      await expect(compare).toBeFocused();
+    }
+    const assertCurrent = comparing ? assertComparison : assertSelected;
+    await assertCurrent(true);
+    await investigationToggle.click();
+    await timelineToggle.click();
+    await expect(investigationToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(timelineToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(evidence).toBeHidden();
+    await clock.fill('04:08:49.999');
+    await expect(transport).toHaveValue(String(b + 9_999));
+    await assertCurrent(false, true);
+    await expect(lab.locator('.flow-investigation')).not.toContainText('+0.4646 bp');
+    await expect(lab.locator('.flow-investigation')).not.toContainText('+0.0203 bp');
+    const concealedIntervalTitle = lab.locator('.flow-lab-timeline svg title')
+      .filter({ hasText: /^04:08:40–04:08:50 UTC;/ });
+    await expect(concealedIntervalTitle).toContainText('Event VWAP → next VWAP: Unavailable');
+    await expect(concealedIntervalTitle).toContainText('Final group → next VWAP: Unavailable');
+    await expect(concealedIntervalTitle).toContainText('In-bin response (first → last exact timestamp-group VWAP): +0.4438 bp');
+    await expect(concealedIntervalTitle).toContainText('Final group age: 1.948s (1948000000 ns) to exclusive cutoff');
+    await investigationToggle.focus();
+    await investigationToggle.press('Enter');
+    await expect(investigationToggle).toBeFocused();
+    await expect(investigationToggle).toHaveAttribute('aria-pressed', 'true');
+    await assertCurrent(false);
+    await timelineToggle.click();
+    await expect(timelineToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(flow).toHaveAttribute('aria-valuetext', new RegExp(interval(b)));
+    await expect(intervalTitle).toContainText('Event VWAP → next VWAP: Unavailable');
+    await expect(intervalTitle).toContainText('Final group → next VWAP: Unavailable');
+    await expect(recall(lab, a)).toBeVisible();
+    if (!comparing) {
+      await reopenComparison();
+      await assertComparison(false);
+    }
+  }
+  await expect(root.getByRole('button', { name: 'Play historical study', exact: true })).toBeVisible();
+  await expect(transport).toHaveValue(String(b + 9_999));
+  expect(titleDiagnostics).toEqual([]);
+  expect(await storage(page)).toEqual(stored);
+  expect(requests).toEqual([]);
+  expect(sockets).toEqual([]);
+  expect(await owners(display.api)).toEqual([]);
+});
+
+test('comparison closes to the active bookmark after an explicit switch and a nonterminal width roundtrip', async ({ display }) => {
+  const { page, lab } = await historical(display.page, display.api);
+  const a = Date.UTC(2026, 10, 17, 4, 8, 10);
+  const b = Date.UTC(2026, 10, 17, 4, 8, 40);
+  const c = Date.UTC(2026, 10, 17, 4, 8, 50);
+  const comparison = lab.getByRole('region', { name: 'Interval comparison', exact: true });
+  const compareA = lab.getByRole('button', { name: `Compare interval ${interval(a)}`, exact: true });
+  const compareB = lab.getByRole('button', { name: `Compare interval ${interval(b)}`, exact: true });
+  const headers = comparison.getByRole('columnheader');
+  const width = lab.getByRole('combobox', { name: 'Flow interval', exact: true });
+  const selection = lab.getByLabel('Selected interval; use Left and Right arrows, Home or End', { exact: true });
+
+  await event(lab, a).click();
+  await lab.getByRole('button', { name: 'Bookmark interval', exact: true }).click();
+  await event(lab, b).click();
+  await lab.getByRole('button', { name: 'Bookmark interval', exact: true }).click();
+  await event(lab, c).click();
+  await compareA.focus();
+  await compareA.press('Enter');
+  await expect(comparison).toBeFocused();
+  await expect(headers).toHaveText(['Measure', new RegExp(`A · bookmark\\s*${interval(a)}`), new RegExp(`B · selection\\s*${interval(c)}`)]);
+  await comparison.getByRole('button', { name: 'Close interval comparison', exact: true }).click();
+  await expect(compareA).toBeFocused();
+
+  await compareB.focus();
+  await compareB.press('Enter');
+  await expect(comparison).toBeFocused();
+  await expect(headers).toHaveText(['Measure', new RegExp(`A · bookmark\\s*${interval(b)}`), new RegExp(`B · selection\\s*${interval(c)}`)]);
+  await comparison.press('Escape');
+  await expect(compareB).toBeFocused();
+
+  await compareB.press('Enter');
+  await expect(comparison).toBeFocused();
+  await event(lab, b).click();
+  await width.selectOption('30');
+  await expect(selection).toContainText(interval(Date.UTC(2026, 10, 17, 4, 8, 30), 30));
+  await expect(compareB).toHaveCount(0);
+  await width.selectOption('10');
+  await expect(event(lab, b)).toHaveAttribute('aria-pressed', 'true');
+  await expect(selection).toContainText(interval(b));
+  await event(lab, c).click();
+  await expect(headers).toHaveText(['Measure', new RegExp(`A · bookmark\\s*${interval(b)}`), new RegExp(`B · selection\\s*${interval(c)}`)]);
+  await comparison.getByRole('button', { name: 'Close interval comparison', exact: true }).click();
+  await expect(compareB).toBeFocused();
+  await page.close();
+});
+
+test('historical extract end makes both adjacent benchmarks unavailable, not forever pending', async ({ display }) => {
+  const { page, root, lab } = await historical(display.page, display.api);
+  const b = Date.UTC(2026, 10, 17, 4, 8, 40);
+  const last = Date.UTC(2026, 10, 17, 4, 10, 20);
+  const clock = root.getByRole('slider', { name: 'Historical time', exact: true });
+  const evidence = lab.getByRole('region', { name: 'Selected interval evidence', exact: true });
+  const comparison = lab.getByRole('region', { name: 'Interval comparison', exact: true });
+  const next = comparisonCells(comparison, 'Event VWAP → next VWAP');
+  const final = comparisonCells(comparison, 'Final group → next VWAP');
+  const beyond = /^Unavailable · .*beyond (?:the )?(?:historical )?extract/i;
+
+  await event(lab, b).click();
+  await root.locator('summary').filter({ hasText: /^Set time$/ }).click();
+  await root.getByLabel('Historical clock', { exact: true }).fill('04:08:59.998');
+  await expect(clock).toHaveValue(String(b + 19_998));
+  await expect(evidenceValue(evidence, 'Event VWAP → next VWAP')).toHaveText('Pending · next interval has not closed');
+  await expect(evidenceValue(evidence, 'Final group → next VWAP')).toHaveText('Pending · next interval has not closed');
+
+  await clock.focus();
+  await clock.press('End');
+  await expect(clock).toHaveValue(String(study.endMs));
+  await event(lab, last).click();
+  await expect(evidence.getByRole('heading', { level: 3 })).toHaveText(interval(last));
+  await expect(evidenceValue(evidence, 'Event VWAP → next VWAP')).toHaveText(beyond);
+  await expect(evidenceValue(evidence, 'Final group → next VWAP')).toHaveText(beyond);
+  const flow = lab.getByRole('region', { name: 'Flow timeline', exact: true })
+    .getByRole('slider', { name: 'Inspect flow interval', exact: true });
+  await flow.focus();
+  await flow.press('End');
+  await expect(flow).toHaveAttribute('aria-valuetext', /04:10:30–04:10:40/);
+  await expect(evidence.getByRole('heading', { level: 3 })).toHaveText(interval(last + 10_000));
+  await expect(evidenceValue(evidence, 'Event VWAP → next VWAP')).toHaveText(beyond);
+  await expect(evidenceValue(evidence, 'Final group → next VWAP')).toHaveText(beyond);
+  await event(lab, b).click();
+  await lab.getByRole('button', { name: 'Bookmark interval', exact: true }).click();
+  await event(lab, last).click();
+  await expect(comparison).toBeVisible();
+  await expect(next.nth(1)).toHaveText(beyond);
+  await expect(final.nth(1)).toHaveText(beyond);
+  await page.close();
+});
+
+test('phone keyboard comparison exposes both benchmark rows without clipping', async ({ display }) => {
+  const { page, lab } = await historical(display.page, display.api);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const a = Date.UTC(2026, 10, 17, 4, 8, 10);
+  const b = Date.UTC(2026, 10, 17, 4, 8, 40);
+  await event(lab, a).click();
+  await lab.getByRole('button', { name: 'Bookmark interval', exact: true }).click();
+  await event(lab, b).click();
+  const compare = lab.getByRole('button', { name: `Compare interval ${interval(a)}`, exact: true });
+  await compare.focus();
+  await compare.press('Enter');
+  const comparison = lab.getByRole('region', { name: 'Interval comparison', exact: true });
+  await expect(comparison).toBeFocused();
+  await page.keyboard.press('Tab');
+  const close = comparison.getByRole('button', { name: 'Close interval comparison', exact: true });
+  await expect(close).toBeFocused();
+  const headers = comparison.getByRole('columnheader');
+  await expect(headers).toHaveText([
+    'Measure', /^A · bookmark\s*04:08:10–\s*04:08:20$/, /^B · selection\s*04:08:40–\s*04:08:50$/,
+  ]);
+  await expect(comparisonCells(comparison, 'Event VWAP → next VWAP')).toHaveText(['-0.1976 bp', '+0.4646 bp']);
+  await expect(comparisonCells(comparison, 'Final group → next VWAP')).toHaveText(['-0.1748 bp', '+0.0203 bp']);
+  await expect(comparisonCells(comparison, 'Final group age')).toContainText(['1.979s', '1.948s']);
+  await horizontalContainment(page);
+  for (const target of [
+    close, headers.nth(1), headers.nth(2),
+    ...['Event VWAP → next VWAP', 'Final group → next VWAP'].flatMap(label => {
+      const row = comparison.getByRole('row').filter({ has: page.getByRole('rowheader', { name: label, exact: true }) });
+      return [row.getByRole('rowheader'), row.getByRole('cell').nth(0), row.getByRole('cell').nth(1)];
+    }),
+  ]) await expectUnclipped(target);
+  await page.close();
+});
+
+test('ETH rebucketing keeps the selected instant and explains CVD resets without moving the playhead', async ({ display }) => {
+  const { page, root, lab, requests, sockets, stored, titleDiagnostics } = await historical(display.page, display.api);
+  await root.getByRole('button', { name: 'Select ETH perpetual', exact: true }).click();
+  await root.locator('summary').filter({ hasText: /^Set time$/ }).click();
+  await root.getByLabel('Historical clock', { exact: true }).fill('04:09:49.999');
+  const cursor = Date.UTC(2026, 10, 17, 4, 9, 49, 999);
+  const transport = root.getByRole('slider', { name: 'Historical time', exact: true });
+  const playhead = root.getByTestId('study-playhead');
+  await expect(transport).toHaveValue(String(cursor));
+  const start = Date.UTC(2026, 10, 17, 4, 9, 40);
+  await event(lab, start).click();
+  const width = lab.getByRole('combobox', { name: 'Flow interval', exact: true });
+  const timeline = lab.getByRole('region', { name: 'Flow timeline', exact: true });
+  const readout = timeline.getByRole('group');
+  const flow = timeline.getByRole('slider', { name: 'Inspect flow interval', exact: true });
+  const evidence = lab.getByRole('region', { name: 'Selected interval evidence', exact: true });
+  const selection = lab.getByLabel('Selected interval; use Left and Right arrows, Home or End', { exact: true });
+
+  // Select once at ten seconds. Each width must keep the latest included
+  // instant (49.999), not rerank the event or retain its old starting instant.
+  for (const seconds of [5, 10, 5, 10]) {
+    await width.selectOption(String(seconds));
+    const selectedStart = seconds === 5 ? start + 5_000 : start;
+    const selectedInterval = interval(selectedStart, seconds);
+    await expect(event(lab, selectedStart, seconds)).toHaveAttribute('aria-pressed', 'true');
+    await expect(evidence.getByRole('heading', { level: 3 })).toHaveText(selectedInterval);
+    await expect(selection).toContainText(selectedInterval);
+    await expect(flow).toHaveAttribute('aria-valuetext', new RegExp(selectedInterval));
+    await expect(readout).toContainText(seconds === 5
+      ? /CVD since 04:09:40 UTC · prior bin empty · \+0\.7276(?![\d.])/
+      : /CVD since 04:06:00 UTC · extract start · -286\.6875(?![\d.])/);
+    await expect(transport).toHaveValue(String(cursor));
+    await expect(playhead).toHaveAttribute('datetime', new Date(cursor).toISOString());
+    await expect(root.getByRole('button', { name: 'Play historical study', exact: true })).toBeVisible();
+  }
+
+  await root.getByRole('button', { name: 'Market overview', exact: true }).click();
+  const overview = root.getByRole('region', { name: 'Crossed fill cumulative delta', exact: true });
+  await expect(overview.getByRole('img')).toHaveAccessibleName(
+    'Extract-wide observed signed total since 04:06:00 UTC; observed 5-second buckets through 04:09:49 UTC; gaps remain unjoined, not segmented CVD; arrow keys inspect observed buckets',
+  );
+  await expect(overview.locator('.study-analytic-metrics').getByText('-286.6875', { exact: true })).toBeVisible();
+  await expect(transport).toHaveValue(String(cursor));
+  await expect(playhead).toHaveAttribute('datetime', new Date(cursor).toISOString());
+  expect(titleDiagnostics).toEqual([]);
+  expect(await storage(page)).toEqual(stored);
+  expect(requests).toEqual([]);
+  expect(sockets).toEqual([]);
+  expect(await owners(display.api)).toEqual([]);
 });
 
 test.describe('narrow desktop Flow Lab geometry', () => {

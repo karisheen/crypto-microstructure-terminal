@@ -3,7 +3,7 @@
   flex-direction: column;
   flex: 0 0 auto;
   min-width: 0;
-  height: 210px;
+  min-height: 226px;
   overflow: hidden;
   border: 1px solid var(--border);
   background: var(--bg-chart);
@@ -174,7 +174,9 @@
 
 .flow-lab .flow-timeline-readout {
   display: flex;
-  flex: 0 0 48px;
+  flex: 0 0 auto;
+  min-height: 64px;
+  max-height: 112px;
   flex-wrap: wrap;
   box-sizing: border-box;
   align-items: center;
@@ -195,6 +197,7 @@
 
 .flow-lab .flow-timeline-readout > span { min-width: 0; max-width: 100%; }
 .flow-lab .flow-timeline-readout .flow-timeline-context { flex-basis: 100%; }
+.flow-lab .flow-timeline-readout .flow-timeline-accumulation { color: var(--text-primary); }
 .flow-lab .flow-timeline-readout b { color: var(--text-primary); font-weight: 500; }
 .flow-lab .flow-timeline-readout .flow-timeline-positive { color: var(--buy); }
 .flow-lab .flow-timeline-readout .flow-timeline-negative { color: var(--sell); }

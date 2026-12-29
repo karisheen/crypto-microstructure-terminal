@@ -21,7 +21,7 @@
 & :is(button, select) { min-height: 28px; border-radius: 0; font: inherit; color: var(--text-primary); }
 & button { cursor: pointer; }
 & button:disabled { opacity: .4; cursor: not-allowed; }
-.flow-lab-header { position: relative; flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--bg-surface, var(--bg-panel)); }
+.flow-lab-header { position: relative; z-index: 3; flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--bg-surface, var(--bg-panel)); }
 .flow-lab-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 12px; min-width: 0; }
 .flow-lab-identity h2 { display: inline-flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; font-size: 14px; line-height: 1.5; font-weight: 650; }
 .flow-lab-identity h2 > span { font-family: var(--font-mono, monospace); font-weight: 500; overflow-wrap: anywhere; }
@@ -43,6 +43,7 @@
 .flow-lab-disclosure-body h3 { margin: 0 0 5px; font-size: 12px; color: var(--text-primary); }
 .flow-lab-disclosure-body p { margin: 0 0 10px; }
 .flow-lab-disclosure-body p:last-child { margin-bottom: 0; }
+.flow-lab-disclosure-body .flow-lab-secondary-details { display: none; }
 .flow-lab-disclosure-body ul { margin: 0 0 12px; padding-left: 16px; }
 .flow-lab-disclosure-body li + li { margin-top: 6px; }
 .flow-lab-controls { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 5px 12px; padding: 5px 10px; border-bottom: 1px solid var(--border); background: var(--bg-panel-alt); }
@@ -62,7 +63,7 @@
 .flow-lab-panel-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-left: auto; }
 .flow-lab-panel-controls label { margin-right: 5px; }
 .flow-lab-panel-controls button { font-size: 11px; }
-.flow-lab-workspace { display: grid; flex: 1 1 auto; grid-template-columns: minmax(0, 1fr) clamp(330px, 27%, 395px); min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.flow-lab-workspace { display: grid; flex: 1 1 auto; grid-template-columns: minmax(0, 1fr) clamp(330px, 29%, 430px); min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 .flow-lab-charts { display: flex; flex-direction: column; min-width: 0; min-height: 510px; overflow: auto; }
 .flow-lab-withheld { display: flex; flex: none; flex-direction: column; gap: 2px; padding: 6px 10px; border-bottom: 1px solid var(--border); color: var(--text-secondary); font-size: 11px; overflow-wrap: anywhere; }
 .flow-lab-withheld strong { color: var(--warn); font-weight: 500; }
@@ -104,6 +105,11 @@
   .flow-lab-navigation { order: 1; flex: 1 1 100%; justify-content: space-between; }
   .flow-lab-panel-controls { margin-left: auto; }
   .flow-lab-source { flex-basis: 100%; }
+}
+@container flow-lab (max-width: 480px) {
+  .flow-lab-coverage > .flow-lab-secondary-coverage { display: none; }
+  .flow-lab-disclosure-body .flow-lab-secondary-details { display: block; }
+  .flow-lab-coverage > .flow-lab-publication { padding-left: 8px; }
 }
 @media (max-height: 750px) and (min-width: 1100px) {
   .flow-lab-header { padding-top: 6px; padding-bottom: 5px; gap: 3px 12px; }

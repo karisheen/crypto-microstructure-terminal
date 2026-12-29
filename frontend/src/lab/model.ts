@@ -1,8 +1,11 @@
+import type { Reference, VisualColumn } from '../api';
+
 export type Side = 'buy' | 'sell' | 'unknown';
-export interface Print { t: bigint; price: string; size: string; side: Side; segment: string }
-export interface Depth { t: bigint; observed: bigint; segment: string; bids: readonly (readonly [string, string])[]; asks: readonly (readonly [string, string])[]; ref: string }
-export interface Series { key: string; symbol: string; quote: string; source: string; basis: 'utc' | 'mono'; start: bigint; end: bigint; prints: readonly Print[]; books: readonly Depth[]; warnings: readonly string[]; step: string | null; observedStart?: bigint; flowGaps?: readonly (readonly [bigint, bigint])[]; flowSegments?: readonly { t: bigint; segment: string }[] }
-export interface Bin { start: bigint; end: bigint; closed: boolean; prints: readonly Print[]; buy: string; sell: string; unknown: string; volume: string; delta: string; cvd: string | null; vwap: string | null; multiple: number | null; multipleThreshold?: 0 | 2 | 3 | 5; multipleNumerator?: bigint; multipleDenominator?: bigint; response: number | null; after: number | null; burst: boolean; stalled: boolean; fading: boolean; segment: string | null }
+/** segment is the browser eligibility key; gridSegment is the native grid's continuity digest, not an event segment. */
+export interface Print { t: bigint; price: string; size: string; side: Side; segment: string; gridSegment?: string; asof?: Reference }
+export interface Depth { t: bigint; observed: bigint; segment: string; bids: readonly (readonly [string, string])[]; asks: readonly (readonly [string, string])[]; ref: string; grid?: { low: string; high: string; bestBid: string | null; bestAsk: string | null; partial: boolean }; band?: VisualColumn['depth_1bp'] }
+export interface Series { key: string; symbol: string; base?: string; quote: string; source: string; basis: 'utc' | 'mono'; start: bigint; end: bigint; coverageEnd?: bigint; prints: readonly Print[]; books: readonly Depth[]; warnings: readonly string[]; step: string | null; observedStart?: bigint; flowGaps?: readonly (readonly [bigint, bigint])[]; flowSegments?: readonly { t: bigint; segment: string }[]; depthFences?: readonly { t: bigint; reason: string }[] }
+export interface Bin { start: bigint; end: bigint; closed: boolean; prints: readonly Print[]; buy: string; sell: string; unknown: string; volume: string; delta: string; cvd: string | null; cvdStart: bigint | null; cvdReason: 'extract_start' | 'window_start' | 'partial_start' | 'display_limit' | 'empty_bin' | 'prior_bin_empty' | 'unknown_side' | 'continuity_gap' | 'segment_change' | 'zero_volume' | null; vwap: string | null; finalTime: bigint | null; finalVwap: string | null; finalVolume: string | null; multiple: number | null; multipleThreshold?: 0 | 2 | 3 | 5; multipleNumerator?: bigint; multipleDenominator?: bigint; response: number | null; responseSubDisplay?: boolean; after: number | null; afterSubDisplay?: boolean; nextFromFinal: number | null; nextFromFinalSubDisplay?: boolean; burst: boolean; stalled: boolean; fading: boolean; segment: string | null }
 export interface PlotProps { series: Series; bins: readonly Bin[]; selected: Bin | null; onSelect: (bin: Bin) => void }
 
 interface Decimal { value: bigint; places: number }
@@ -16,6 +19,7 @@ interface Bucket extends Weighted {
   segment: string | null;
   rawSegment: string | null;
   mixed: boolean;
+  gap: boolean;
   firstTime: bigint | null;
   lastTime: bigint | null;
   first: Weighted;
@@ -71,16 +75,23 @@ function ratio(a: Decimal, b: Decimal): number {
   const exponent = numerator.length - denominator.length + b.places - a.places;
   const mantissa = (Number(n) / 10 ** (n.length - 1)) / (Number(d) / 10 ** (d.length - 1));
   const result = Number(`${mantissa}e${exponent}`);
-  return (a.value < 0n ? -1 : 1) * Math.min(Number.MAX_VALUE, result);
+  return (a.value < 0n ? -1 : 1) * Math.max(Number.MIN_VALUE, Math.min(Number.MAX_VALUE, result));
 }
 
-function movement(first: Weighted, last: Weighted): { numerator: Decimal; denominator: Decimal } | null {
+interface Movement { numerator: Decimal; denominator: Decimal }
+
+function movement(first: Weighted, last: Weighted): Movement | null {
   if (first.volume.value <= 0n || last.volume.value <= 0n || first.notional.value <= 0n) return null;
   // Cross-multiply the two VWAPs: no rounded price ever enters a threshold.
   return {
     numerator: times(add(multiply(last.notional, first.volume), negative(multiply(first.notional, last.volume))), 10_000n),
     denominator: multiply(first.notional, last.volume),
   };
+}
+
+function subDisplay(change: Movement): boolean {
+  return change.numerator.value !== 0n
+    && compare(times(absolute(change.numerator), 10_000n), change.denominator) < 0;
 }
 
 function weighted(): Weighted { return { volume: ZERO, notional: ZERO }; }
@@ -138,7 +149,7 @@ export function analyze(series: Series, seconds: number): readonly Bin[] {
   const count = Number(lastIndex - retainedIndex + 1n);
   const buckets: Bucket[] = Array.from({ length: count }, () => ({
     ...weighted(), prints: [], buy: ZERO, sell: ZERO, unknown: ZERO, ambiguous: false,
-    segment: null, rawSegment: null, mixed: false, firstTime: null, lastTime: null, first: weighted(), last: weighted(), pricePlaces: 0,
+    segment: null, rawSegment: null, mixed: false, gap: false, firstTime: null, lastTime: null, first: weighted(), last: weighted(), pricePlaces: 0,
   }));
   for (const print of series.prints) {
     if (print.t < series.start || print.t < retainedStart || print.t >= series.end) continue;
@@ -171,43 +182,79 @@ export function analyze(series: Series, seconds: number): readonly Bin[] {
   }
   // Half-open flow gaps also invalidate larger bins when the lost native bucket has no prints.
   for (const [gapStart, gapEnd] of series.flowGaps ?? []) {
-    const start = gapStart > retainedStart ? gapStart : retainedStart;
+    const retainedGapStart = gapStart > retainedStart ? gapStart : retainedStart;
+    const start = retainedGapStart > series.start ? retainedGapStart : series.start;
     const end = gapEnd < series.end ? gapEnd : series.end;
     if (end <= start) continue;
     const first = Number((start - retainedStart) / width), last = Number((end - 1n - retainedStart) / width);
-    for (let index = first; index <= last; index++) buckets[index]!.mixed = true;
+    for (let index = first; index <= last; index++) buckets[index]!.gap = true;
   }
 
   let cumulative = ZERO;
   let cumulativeSegment: string | null = null;
+  let cumulativeStart: bigint | null = null;
+  let cumulativeReason: Bin['cvdReason'] = null;
+  let restartReason: Bin['cvdReason'] = null;
+  const observedStart = series.observedStart !== undefined && series.observedStart > series.start
+    ? series.observedStart : series.start;
   const bins: Bin[] = buckets.map((bucket, index) => {
     const start = retainedStart + BigInt(index) * width, end = start + width;
-    const closed = start >= series.start && start >= (series.observedStart ?? series.start) && end <= series.end;
-    const segment = bucket.prints.length && !bucket.mixed && bucket.segment !== '' ? bucket.segment : null;
+    const closed = start >= observedStart && end <= series.end;
+    const segment = bucket.prints.length && !bucket.mixed && !bucket.gap && bucket.segment !== '' ? bucket.segment : null;
     const delta = add(bucket.buy, negative(bucket.sell));
     if (index === visibleOffset) {
       cumulative = ZERO;
       cumulativeSegment = null;
+      cumulativeStart = null;
+      cumulativeReason = null;
+      restartReason = visibleIndex > firstIndex ? 'display_limit' : null;
     }
-    const unambiguous = segment !== null && !bucket.ambiguous && bucket.volume.value > 0n;
+    // Loss takes precedence over silence: no prints during a known gap is not an empty observation.
+    const invalidReason: Bin['cvdReason'] = bucket.gap ? 'continuity_gap'
+      : bucket.mixed ? 'segment_change'
+        : !bucket.prints.length ? 'empty_bin'
+          : segment === null ? 'continuity_gap'
+            : bucket.ambiguous ? 'unknown_side'
+              : bucket.volume.value <= 0n ? 'zero_volume' : null;
+    const unambiguous = invalidReason === null;
     let cvd: string | null = null;
+    let cvdStart: bigint | null = null;
+    let cvdReason: Bin['cvdReason'] = invalidReason;
     if (unambiguous) {
-      cumulative = add(cumulativeSegment === segment ? cumulative : ZERO, delta);
+      if (cumulativeSegment !== segment) {
+        cumulative = ZERO;
+        cumulativeStart = start > observedStart ? start : observedStart;
+        cumulativeReason = cumulativeSegment !== null ? 'segment_change' : restartReason
+          ?? (cumulativeStart > start ? 'partial_start' : series.basis === 'utc' ? 'extract_start' : 'window_start');
+      }
+      cumulative = add(cumulative, delta);
       cumulativeSegment = segment;
       cvd = text(cumulative);
+      cvdStart = cumulativeStart;
+      cvdReason = cumulativeReason;
+      restartReason = null;
     } else {
       cumulative = ZERO;
       cumulativeSegment = null;
+      cumulativeStart = null;
+      cumulativeReason = null;
+      restartReason = invalidReason === 'empty_bin' ? 'prior_bin_empty' : invalidReason;
     }
     const change = unambiguous && bucket.firstTime !== bucket.lastTime ? movement(bucket.first, bucket.last) : null;
-    return {
+    const finalSupported = unambiguous && bucket.last.volume.value > 0n;
+    const bin: Bin = {
       start, end, closed, prints: bucket.prints, buy: text(bucket.buy), sell: text(bucket.sell), unknown: text(bucket.unknown),
-      volume: text(bucket.volume), delta: text(delta), cvd,
+      volume: text(bucket.volume), delta: text(delta), cvd, cvdStart, cvdReason,
       // Recurring VWAPs need a display decimal; retain exact rationals for all math.
       vwap: bucket.volume.value > 0n ? quotient(bucket.notional, bucket.volume, bucket.pricePlaces + 24) : null,
-      multiple: null, multipleThreshold: 0, response: change ? ratio(change.numerator, change.denominator) : null, after: null,
-      burst: false, stalled: false, fading: false, segment,
+      finalTime: bucket.lastTime,
+      finalVwap: finalSupported ? quotient(bucket.last.notional, bucket.last.volume, bucket.pricePlaces + 24) : null,
+      finalVolume: finalSupported ? text(bucket.last.volume) : null,
+      multiple: null, multipleThreshold: 0, response: change ? ratio(change.numerator, change.denominator) : null,
+      after: null, nextFromFinal: null, burst: false, stalled: false, fading: false, segment,
     };
+    if (change && subDisplay(change)) bin.responseSubDisplay = true;
+    return bin;
   });
 
   for (let index = 0; index < bins.length; index++) {
@@ -247,7 +294,15 @@ export function analyze(series: Series, seconds: number): readonly Bin[] {
     const next = bins[index + 1], nextBucket = buckets[index + 1];
     if (next?.closed && next.segment === bin.segment && nextBucket && !nextBucket.ambiguous) {
       const change = movement(bucket, nextBucket);
-      if (change) bin.after = ratio(change.numerator, change.denominator);
+      if (change) {
+        bin.after = ratio(change.numerator, change.denominator);
+        if (subDisplay(change)) bin.afterSubDisplay = true;
+      }
+      const finalChange = movement(bucket.last, nextBucket);
+      if (finalChange) {
+        bin.nextFromFinal = ratio(finalChange.numerator, finalChange.denominator);
+        if (subDisplay(finalChange)) bin.nextFromFinalSubDisplay = true;
+      }
     }
   }
   return visibleOffset ? bins.slice(visibleOffset) : bins;
@@ -257,10 +312,29 @@ export function timeLabel(series: Series, t: bigint): string {
   if (series.basis === 'mono') {
     const elapsed = t - series.start;
     const magnitude = elapsed < 0n ? -elapsed : elapsed;
-    return `${elapsed < 0n ? '-' : '+'}${magnitude / NS}.${magnitude % NS / 100_000_000n}s`;
+    const fraction = (magnitude % NS).toString().padStart(9, '0').replace(/0+$/, '') || '0';
+    return `${elapsed < 0n ? '-' : '+'}${magnitude / NS}.${fraction}s`;
   }
   const seconds = ((floorDiv(t, NS) % 86_400n) + 86_400n) % 86_400n;
-  return [seconds / 3600n, seconds / 60n % 60n, seconds % 60n].map(part => part.toString().padStart(2, '0')).join(':');
+  const fraction = (((t % NS) + NS) % NS).toString().padStart(9, '0').replace(/0+$/, '');
+  return [seconds / 3600n, seconds / 60n % 60n, seconds % 60n].map(part => part.toString().padStart(2, '0')).join(':')
+    + (fraction ? `.${fraction}` : '');
+}
+
+export function formatResponse(bin: Bin, field: 'response' | 'after' | 'nextFromFinal'): string {
+  const bp = bin[field];
+  if (bp === null) return 'Unavailable';
+  if (bp === 0) return '0.0000 bp';
+  const sub = field === 'response' ? bin.responseSubDisplay
+    : field === 'after' ? bin.afterSubDisplay : bin.nextFromFinalSubDisplay;
+  return `${bp < 0 ? '-' : '+'}${sub ? '<0.0001' : Math.abs(bp).toFixed(4)} bp`;
+}
+
+export function elapsedLabel(ns: bigint): string {
+  const magnitude = ns < 0n ? -ns : ns;
+  const sign = ns < 0n ? '-' : '';
+  if (magnitude > 0n && magnitude < 1_000_000n) return `${sign}<0.001s`;
+  return `${sign}${magnitude / NS}.${(magnitude % NS / 1_000_000n).toString().padStart(3, '0')}s`;
 }
 
 export function formatQty(value: string): string {

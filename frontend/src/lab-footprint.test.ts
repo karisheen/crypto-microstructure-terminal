@@ -18,7 +18,9 @@ function bin(start: bigint, prints: readonly Print[], closed = true): Bin {
   }
   return { start, end: start + 10n, closed, prints, buy, sell, unknown,
     volume: addExact(addExact(buy, sell), unknown), delta: addExact(buy, `-${sell}`),
-    cvd: null, vwap: null, multiple: null, response: null, after: null,
+    cvd: null, cvdStart: null, cvdReason: null, vwap: null,
+    finalTime: prints.reduce<bigint | null>((latest, print) => latest === null || print.t > latest ? print.t : latest, null),
+    finalVwap: null, finalVolume: null, multiple: null, response: null, after: null, nextFromFinal: null,
     burst: false, stalled: false, fading: false, segment: prints.length ? 'one' : null };
 }
 
