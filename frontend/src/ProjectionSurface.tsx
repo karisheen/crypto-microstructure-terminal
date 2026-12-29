@@ -87,6 +87,7 @@ function PlanMap({ marks, selected, onSelect, xAxis, yAxis, xTicks = EMPTY_TICKS
   const selectedIndex = marks.findIndex(mark => mark.key === selected);
   const focusIndex = Math.max(0, selectedIndex);
   const inspect = (event: KeyboardEvent<SVGGElement>, index: number) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
     if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(marks[index]!.key); return; }
     let next: number;
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = Math.min(marks.length - 1,index + 1);
@@ -116,14 +117,15 @@ function PlanMap({ marks, selected, onSelect, xAxis, yAxis, xTicks = EMPTY_TICKS
           const x = 80+mark.x0*840, y = 40+(1-mark.y1)*380;
           const w = (mark.x1-mark.x0)*840, h = (mark.y1-mark.y0)*380;
           const instant = w === 0 || h === 0;
+          const markTitle = `${mark.label}; ${geometryDescription(mark)}`;
           return <g key={mark.key} data-projection-key={mark.key} data-tone={mark.tone}
             className={`projection-plan-mark${selected === mark.key ? ' is-selected' : ''}${mark.height === 0 ? ' is-zero' : ''}`}
             style={instrument === 'positioning' ? { color: mark.bias === undefined ? 'var(--text-muted)'
               : `color-mix(in srgb, var(${mark.bias < 0 ? '--sell' : '--buy'}) ${Math.abs(mark.bias)*100}%, var(--neutral, var(--text-secondary)))` } : undefined}
             fillOpacity={planInk(mark.height)}
             role="button" tabIndex={index === focusIndex ? 0 : -1} aria-pressed={selected === mark.key}
-            aria-label={`${mark.label}; ${geometryDescription(mark)}`} onClick={() => onSelect(mark.key)} onKeyDown={event => inspect(event,index)}>
-            <title>{mark.label}; {geometryDescription(mark)}</title>
+            aria-label={markTitle} onClick={() => onSelect(mark.key)} onKeyDown={event => inspect(event,index)}>
+            <title>{markTitle}</title>
             {instant ? <>
               <path className="projection-instant-hit" d={`M ${x} ${y} L ${x+w} ${y+h}`} />
               <path className="projection-instant" strokeOpacity={mark.height === 0 ? 1 : planInk(mark.height)} d={`M ${x} ${y} L ${x+w} ${y+h}`} />

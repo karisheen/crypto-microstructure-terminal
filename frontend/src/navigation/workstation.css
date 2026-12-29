@@ -81,7 +81,7 @@
 .terminal-shell:is([data-destination="simulation"], [data-destination="research"]) .task-stage > .native-tools { display: flex; flex: 1; flex-direction: column; }
 .terminal-shell:is([data-destination="simulation"], [data-destination="research"]) .native-tools-content { flex: 1; height: auto; max-height: none; }
 .session-band { position: relative; z-index: 7; flex: none; min-width: 0; border-top: 1px solid var(--border); }
-.session-band .native-controls { border: 0; border-radius: 0; }
+.session-band .native-controls.native-surface { border: 0; border-radius: 0; }
 .session-band :is(.native-control-body, .workspace-configuration-body, .source-inspector-body) { top: auto; bottom: calc(100% + 6px); }
 .terminal-shell :is(.status, .cursor, .statusbar-clock) { color: var(--text-secondary); }
 .terminal-shell > .statusbar { flex: none; margin: 0; padding-inline: 8px; border-top: 1px solid var(--border-muted); }
@@ -199,7 +199,7 @@
   .task-page-host { flex: 1 0 auto; overflow: visible; }
   .terminal-shell:is([data-destination="simulation"], [data-destination="research"]) .task-stage > .native-tools { flex: 1 0 auto; min-height: 55dvh; }
   .terminal-shell:is([data-destination="simulation"], [data-destination="research"]) .native-tools-content { overflow: visible; }
-  .terminal-shell:is([data-destination="simulation"], [data-destination="research"]) .research-scroll { overflow: visible; }
+  .terminal-shell:is([data-destination="simulation"], [data-destination="research"]) .native-tools .research-scroll { overflow: visible; }
   .session-band :is(.native-control-body, .workspace-configuration-body, .source-inspector-body) { max-height: 65dvh; }
 }
 
