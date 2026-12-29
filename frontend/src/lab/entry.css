@@ -1,4 +1,4 @@
-.chart-pane .chart-pane-header .flow-lab-trigger { border-color: var(--accent); border-radius: 0; color: var(--accent); background: transparent; font-weight: 650; white-space: nowrap; }
+.chart-pane .chart-pane-header .flow-lab-trigger { flex: none; width: 80px; box-sizing: border-box; border-color: var(--accent); border-radius: 0; color: var(--accent); background: transparent; font-weight: 650; white-space: nowrap; }
 .chart-pane .chart-pane-header .flow-lab-trigger:hover:not(:disabled), .chart-pane .chart-pane-header .flow-lab-trigger[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); background: var(--bg-hover); }
 .chart-pane .chart-pane-header .flow-lab-trigger:disabled { opacity: .5; cursor: default; }
 .flow-lab-loading { margin: 0; padding: 8px 12px; color: var(--text-secondary); font: 12px var(--font-ui); }

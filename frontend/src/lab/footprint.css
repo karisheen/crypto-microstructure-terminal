@@ -190,6 +190,10 @@
 .flow-lab .fp-empty p { margin-block: 8px 14px; color: var(--text-secondary); }
 .flow-lab .fp-empty > div { display: flex; flex-wrap: wrap; gap: 5px; }
 .flow-lab .fp-panel :is(button, select, summary, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+@container flow-lab (max-width: 780px) {
+  /* Hand vertical overflow back to the workspace, but keep time-axis pans local. */
+  .flow-lab .fp-viewport { overscroll-behavior: contain auto; scrollbar-gutter: auto; }
+}
 @media (max-width: 700px) {
   .flow-lab .fp-toolbar, .flow-lab .fp-key { gap: 4px 8px; padding-inline: 5px; }
   .flow-lab .fp-key > label { margin-left: 0; }

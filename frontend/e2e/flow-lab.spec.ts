@@ -1,6 +1,6 @@
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import type { Frame } from '../src/api';
+import type { Catalog, Frame } from '../src/api';
 import type { Study } from '../src/history/study-model';
 import { test } from './display-fixture';
 
@@ -73,24 +73,73 @@ async function horizontalContainment(page: Page) {
 }
 
 async function containedWheel(page: Page, lab: Locator) {
-  // Exercise the visible workspace, not a closed disclosure or a nested plot.
+  // The footprint toolbar is outside its overscroll-contained nested viewport.
+  // Its top-left padding also avoids controls and classic scrollbar gutters.
   const target = lab.locator('.flow-lab-workspace');
+  const toolbar = target.locator('.fp-toolbar');
   await expect(target).toBeVisible();
+  await expect(toolbar).toBeVisible();
+  await expect(toolbar).toBeInViewport();
+  await toolbar.hover({ position: { x: 2, y: 2 } });
+  expect(await toolbar.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    return {
+      hit: document.elementFromPoint(rect.left + 2, rect.top + 2) === element,
+      scrollable: element.scrollHeight > element.clientHeight || element.scrollWidth > element.clientWidth,
+    };
+  })).toEqual({ hit: true, scrollable: false });
   const viewport = await target.evaluate(element => ({
-    height: element.clientHeight, width: element.getBoundingClientRect().width,
+    height: element.clientHeight,
     overflow: getComputedStyle(element).overflowY,
     top: element.scrollTop, maximum: element.scrollHeight - element.clientHeight,
   }));
   expect(viewport.height).toBeGreaterThan(40);
   expect(viewport.maximum).toBeGreaterThan(20);
   expect(viewport.overflow).toMatch(/auto|scroll/);
-  // The workspace scrollbar gutter avoids routing the wheel to an inner plot.
-  await target.hover({ position: { x: viewport.width - 2, y: viewport.height / 2 } });
+  expect(page.viewportSize()).toEqual({ width: 390, height: 844 });
+  expect(viewport.top).toBe(0);
   const documentBefore = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
-  await page.mouse.wheel(0, (viewport.top < viewport.maximum - 10 ? 1 : -1) * 420);
+  // One real gesture from the toolbar reaches the bottom without moving the
+  // pointer onto an overscroll-contained plot midway through the descent.
+  await page.mouse.wheel(0, viewport.maximum + viewport.height);
   await expect.poll(() => target.evaluate(element => element.scrollTop)).not.toBe(viewport.top);
   expect(await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))).toEqual(documentBefore);
   await horizontalContainment(page);
+  await expect.poll(() => target.evaluate(element =>
+    Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop)
+  )).toBeLessThanOrEqual(1);
+  expect(await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))).toEqual(documentBefore);
+
+  // Use the visible crop of actual Investigation content, never its scrollbar
+  // gutter. Moving the mouse directly avoids hover's implicit scroll-into-view.
+  const note = lab.getByRole('complementary', { name: 'Event investigation', exact: true })
+    .getByRole('region', { name: 'Session bookmarks', exact: true }).locator('.flow-invest-note');
+  const surface = await note.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    let left = Math.max(0, rect.left), right = Math.min(window.innerWidth, rect.right);
+    let top = Math.max(0, rect.top), bottom = Math.min(window.innerHeight, rect.bottom);
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent), bounds = parent.getBoundingClientRect();
+      if (/auto|scroll|hidden|clip/.test(style.overflowX)) {
+        left = Math.max(left, bounds.left + parent.clientLeft);
+        right = Math.min(right, bounds.left + parent.clientLeft + parent.clientWidth);
+      }
+      if (/auto|scroll|hidden|clip/.test(style.overflowY)) {
+        top = Math.max(top, bounds.top + parent.clientTop);
+        bottom = Math.min(bottom, bounds.top + parent.clientTop + parent.clientHeight);
+      }
+    }
+    const x = (left + right) / 2, y = (top + bottom) / 2;
+    return { x, y, width: right - left, height: bottom - top, hit: element.contains(document.elementFromPoint(x, y)) };
+  });
+  expect(surface.width).toBeGreaterThan(0);
+  expect(surface.height).toBeGreaterThan(0);
+  expect(surface.hit).toBe(true);
+  const bottom = await target.evaluate(element => element.scrollTop);
+  await page.mouse.move(surface.x, surface.y);
+  await page.mouse.wheel(0, -420);
+  await expect.poll(() => target.evaluate(element => element.scrollTop)).toBeLessThan(bottom);
+  expect(await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))).toEqual(documentBefore);
 }
 
 test('historical Flow Lab links selection and comparison, and Jump settles the real paused causal clock', async ({ display }) => {
@@ -340,6 +389,82 @@ test('comparison responses use observed prints and lose future evidence on rewin
     ]);
   }
   await page.close();
+});
+
+test.describe('narrow desktop Flow Lab geometry', () => {
+  test.use({ viewport: { width: 1466, height: 900 } });
+
+  test('Freeze preserves the dashboard header, active canvas dimensions and painted receipt', async ({ display }) => {
+    const { page, api } = display;
+    const catalog = await json<Catalog>(api, '/api/v1/instruments');
+    const demo = catalog.sources.find(source => source.mode === 'demo' && source.status === 'ready');
+    if (!demo) throw new Error('Geometry evidence requires the actual ready offline native demo');
+    const creating = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/sessions'
+      && response.request().method() === 'POST');
+    await page.goto(`/?source=${encodeURIComponent(demo.id)}`);
+    const response = await creating;
+    expect(response.ok()).toBe(true);
+    const frame = await response.json() as Frame;
+    expect(frame.status).toBe('paused');
+    await expect(page.locator('.status')).toContainText('Connected');
+    // Keep the default dashboard's side panels: Resting alone has a wider pane
+    // and misses the Freeze/Resume wrapping boundary near a 1047px header.
+    await page.getByRole('tablist', { name: 'Chart workspace', exact: true })
+      .getByRole('tab', { name: 'Liquidity & flow', exact: true }).click();
+    const pane = page.getByTestId('chart-pane-heatmap');
+    const chart = pane.getByTestId('market-charts');
+    const canvas = pane.getByTestId('liquidity-canvas');
+    const freeze = pane.getByTestId('view-freeze');
+    const trigger = pane.getByRole('button', { name: 'Flow Lab', exact: true });
+    await expect(pane).toBeVisible();
+    await expect(canvas).toBeInViewport();
+    await expect(chart).toHaveAttribute('data-presented-instrument', frame.selection.instrument_id);
+    await expect(chart).toHaveAttribute('data-presented-generation', frame.generation);
+    await expect(chart).toHaveAttribute('data-painted-view-id', /.+/);
+    await expect(trigger).toBeEnabled();
+    await expect(freeze).toHaveAttribute('aria-pressed', 'false');
+    const snapshot = () => pane.evaluate(element => {
+      const header = element.querySelector('.chart-pane-header')!.getBoundingClientRect();
+      const chart = element.querySelector('[data-testid="market-charts"]')!;
+      const plot = element.querySelector('.m4-chart-plot')!.getBoundingClientRect();
+      const canvas = element.querySelector<HTMLCanvasElement>('[data-testid="liquidity-canvas"]')!;
+      return {
+        header: { width: header.width, height: header.height },
+        plot: { width: plot.width, height: plot.height },
+        backing: { width: canvas.width, height: canvas.height },
+        pixels: { width: Number(chart.getAttribute('data-pixel-width')), height: Number(chart.getAttribute('data-pixel-height')) },
+        painted: chart.getAttribute('data-painted-view-id'),
+        drawn: chart.getAttribute('data-drawn-view-id'),
+        start: chart.getAttribute('data-start-ns'),
+        end: chart.getAttribute('data-end-ns'),
+      };
+    });
+    // One read binds the receipt to its active geometry; an empty receipt must
+    // fail immediately rather than becoming the expected identity.
+    const before = await snapshot();
+    expect(before.painted).toMatch(/.+/);
+    expect(before.drawn).toBe(before.painted);
+    expect(before.header.width).toBeGreaterThan(1000);
+    expect(before.header.width).toBeLessThan(1100);
+    expect(before.header.height).toBeGreaterThan(0);
+    expect(before.plot.width).toBeGreaterThan(0);
+    expect(before.plot.height).toBeGreaterThan(0);
+    expect(before.pixels.width).toBeGreaterThan(0);
+    expect(before.pixels.height).toBeGreaterThan(0);
+    expect(before.backing).toEqual(before.pixels);
+    await freeze.click();
+    await expect(freeze).toHaveAttribute('aria-pressed', 'true');
+    expect(await snapshot()).toEqual(before);
+    await expect(trigger).toBeEnabled();
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: 'Flow Lab inspection', exact: true });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute('data-view-id', before.painted!);
+    await dialog.getByRole('button', { name: 'Close Flow Lab', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(await snapshot()).toEqual(before);
+    await horizontalContainment(page);
+  });
 });
 
 test('native BTC perpetual Flow Lab is a painted local snapshot with modal keyboard return and no new acquisition', async ({ display }) => {

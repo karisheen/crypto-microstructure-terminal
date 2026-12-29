@@ -6,12 +6,26 @@
 .chart-pane-toolbar { position: relative; flex: 0 0 auto; }
 /* Width, not data or menu state, controls the chrome footprint. */
 .chart-pane-header { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-height: 32px; padding: 2px 8px; box-sizing: border-box; border-bottom: 1px solid var(--border); background: var(--bg-surface); flex: 0 0 auto; }
-.chart-pane-header select { max-width: 110px; }
-.chart-pane-header select[aria-label="Chart mode"] { font-weight: 600; }
-.chart-pane-follow { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
-.chart-pane-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; margin-left: auto; padding-inline-start: 8px; border-inline-start: 1px solid var(--border-muted); }
+.chart-pane-header select { flex: none; box-sizing: border-box; max-width: 110px; }
+.chart-pane-header select[aria-label="Chart mode"] { width: 104px; font-weight: 600; }
+.chart-pane-header select[aria-label="Time bucket"] { width: 56px; }
+.chart-pane-header .chart-pane-price-group { width: 110px; }
+.chart-pane-follow { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.chart-pane-follow-state { display: inline-block; width: 7ch; flex: none; }
+.chart-pane-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%; box-sizing: border-box; margin-left: auto; padding-inline-start: 8px; border-inline-start: 1px solid var(--border-muted); }
 .chart-pane-header button, .chart-pane-header select, .chart-pane-settings :is(button, select), .m4-chart-inspector-header button { min-height: 30px; padding: 2px 6px; font: 13px var(--font-ui); background: var(--bg-panel-alt); color: var(--text-primary); border: 1px solid var(--control-edge); border-radius: var(--radius-sm); }
 .chart-pane-header button[aria-pressed="true"], .chart-pane-header button[aria-expanded="true"] { color: var(--text-primary); border-color: var(--control-edge); background: var(--bg-active); }
+.chart-pane-header button { flex: none; box-sizing: border-box; white-space: nowrap; }
+.chart-pane-actions > :is(.chart-pane-freeze, .chart-pane-maximize) { width: 72px; }
+.chart-pane-actions > :is(.chart-pane-mode, .chart-pane-disclosure) { width: 64px; }
+.chart-pane-label-compact { display: none; }
+/* Shorten labels before wrapping commands, without changing their accessible names. */
+@container (max-width: 1199px) {
+  .chart-pane-header { column-gap: 4px; }
+  .chart-pane-actions { padding-inline-start: 4px; }
+  .chart-pane-label-full { display: none; }
+  .chart-pane-label-compact { display: inline; }
+}
 .chart-pane :is(button, select, input, summary, [tabindex="0"]):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 /* Independent view state and disclosures are quieter than commands and selectors. */
 .chart-pane .chart-pane-actions > :is(.chart-pane-mode, .chart-pane-disclosure) { border-color: transparent; border-radius: 0; background: transparent; box-shadow: inset 0 -1px var(--border-muted); cursor: pointer; }
@@ -26,7 +40,7 @@
 .chart-pane-settings label { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 5px; color: var(--text-secondary); font-size: 12px; }
 .chart-pane-settings select { min-width: 0; max-width: 100%; }
 .chart-pane-settings input[type="range"] { width: 95px; }
-.chart-pane-overlay-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--text-secondary); font-size: 12px; }
+.chart-pane-overlay-toggle { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
 .chart-pane-diagnostics { border-top: 1px solid var(--border); padding: 6px 9px; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .chart-pane-diagnostics summary { cursor: pointer; }
 .chart-pane-diagnostics p { margin: 6px 0; }
@@ -106,7 +120,7 @@
 }
 @container (max-width: 599px) {
   .m4-chart-quality { grid-template-columns: minmax(0, 1fr); grid-template-rows: 24px 24px 24px; }
-  .chart-pane-actions { justify-content: flex-start; }
+  .chart-pane-actions { flex-basis: 100%; justify-content: flex-start; margin-left: 0; padding-inline-start: 0; border-inline-start: 0; }
 }
 .m4-quality-reasons { max-width: 100%; overflow-wrap: anywhere; }
 .m4-quality-reasons summary { cursor: pointer; }
