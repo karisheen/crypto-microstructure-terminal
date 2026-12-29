@@ -52,6 +52,22 @@ observer state or diagnostic cursor/clock fields. A successful explicit seek
 (including zero/reset) rebuilds the prefix and clears the fence; pause, speed
 changes and a failed rebuild do not.
 
+### Inspect admitted deliveries in the terminal
+
+**Event docket → Read event window** explicitly reads a bounded admitted window
+for the current primary; filtering, selecting and bookmarking returned rows do
+not broaden that read. Bookmarks are bounded, in memory and scoped to admitted
+owner/generation, clock and metadata evidence. Rewind or loss of admission can
+invalidate them. Read continuity warnings on both the selected event and its
+bookmark: a native rejection is a boundary, not an ordinary acknowledgement or
+an HTTP generation conflict. Subsequent snapshots do not repair missing history.
+
+**Stage delivery for seek**, including from a bookmark, only fills the existing
+delivery target. Press **Seek** separately to reconstruct that exact complete
+transaction. Selecting or pinning an event neither moves replay nor changes the
+current book. See [terminal investigation](TERMINAL.md#investigate-admitted-events)
+for the operator controls.
+
 ## Offline native-depth qualification
 
 From the repository root with its Python 3.13 environment, run:
@@ -117,6 +133,20 @@ time, not playback speed or exchange time. Every delivery advances that frontier
 including unrelated deliveries; only the first **admitted book or trade** after
 a boundary anchors a run. Empty or unrelated deliveries can close cutoffs in an
 existing run, but cannot start one or refresh a book or tape.
+
+The frozen study's paired-coverage denominator includes only reached origins
+within anchored runs, not every minute of the recording. Unanchored time, runs
+shorter than a minute and unreached tails can be absent from that denominator;
+a high ratio is not whole-session availability. One admitted trade establishes
+the segment's tape requirement, so a later zero-count minute cannot distinguish
+quiet trading from a silently failed channel. The receipt does not supply a
+whole-session coverage grid or per-window proof of tape health.
+
+Receive highwater is also not publication highwater. Evidence received before
+a cutoff may have been published after it; `native-depth-v1` does not gate on
+publication or establish what a particular consumer knew at that cutoff.
+Missing or incomparable publication stamps cannot repair that limitation.
+These are limits of the frozen audit, not changes to its policy or receipt.
 
 A book whose original receive time is behind the replay high-water mark is
 excluded (`book_receive_behind_frontier_exclusions`) and breaks continuity; it
@@ -238,9 +268,20 @@ Virtual pacing advances by nonnegative differences against each recorded clock's
 high-water mark. A new clock starts with zero inferred elapsed time. Clock
 switches are counted, not converted into an invented synchronized timeline.
 Exchange times never sort or pace global replay. Speed affects waiting only and
-is excluded from hashes and eligibility. If recorded processing/delivery timing
-is added later, it may refine this clock using that evidence, never wall playback
-speed.
+is excluded from hashes and eligibility. Optional recorded processing and
+publication stamps do not change this receive-clock contract.
+
+An envelope's `publish_mono_ns`, when present, identifies its recorded local
+publishing stage in that clock's scope. It is not the replay receive high-water
+mark, a consumer-completion timestamp or proof of browser availability. A
+publication highwater would track publication evidence rather than receive
+evidence; the two must not be substituted. Compare stamps only within compatible
+recorded clock/scope evidence. Missing stamps stay unknown, never receive-time
+fallbacks or zeros; historical stamps cannot be subtracted from today's
+monotonic clock. The server Frame's `published_mono_ns` instead describes current
+presentation publication and cannot fill a missing historical event stamp.
+A consumer-availability study would need its own cutoff and downstream evidence;
+this replay clock and frozen `native-depth-v1` do not implement that study.
 
 Books retain original source identity, quality, mode and receive provenance.
 Replay is a presentation mode, not a rewrite of recorded source quality.

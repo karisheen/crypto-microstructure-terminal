@@ -159,7 +159,7 @@ export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
       const gap = previous ? item.book.t - previous.book.t : null;
       return <g key={item.id} data-sample={position}>
         <rect x={x + 3} y={geometry.top - 6} width={geometry.column - 6} height={geometry.bottom - geometry.top + 12} className="lab-depth__sample">
-          <title>{timeLabel(series, item.book.t)} · observed sample{linkedBins[position] ? '' : ' · outside retained timeline'}</title>
+          <title>{`${timeLabel(series, item.book.t)} · observed sample${linkedBins[position] ? '' : ' · outside retained timeline'}`}</title>
         </rect>
         <text x={x + geometry.column / 4} y={geometry.top - 12} textAnchor="middle" className="lab-depth__bid">Bid</text>
         <text x={x + geometry.column * 3 / 4} y={geometry.top - 12} textAnchor="middle" className="lab-depth__ask">Ask</text>
@@ -172,13 +172,13 @@ export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
             x={cell.x} y={cell.y} width={cell.width} height={cell.height}
             className={`lab-depth__cell lab-depth__cell--${level.side}${zero ? ' lab-depth__cell--zero' : ''}${evidence ? ' lab-depth__cell--rebound' : ''}`}
             fillOpacity={zero ? 0 : 0.12 + 0.88 * (contrast ? Math.sqrt(fraction) : fraction)}>
-            <title>{level.side} · {grouped ? 'price bin' : 'price'} {depthPriceLabel(series, level.price)} {series.quote} · size {level.size} base units{zero ? ' (measured zero)' : ''} · {timeLabel(series, item.book.t)}{evidence ? ` · decrease → rebound: ${evidence.sizes.join(' → ')}` : ''}</title>
+            <title>{`${level.side} · ${grouped ? 'price bin' : 'price'} ${depthPriceLabel(series, level.price)} ${series.quote} · size ${level.size} base units${zero ? ' (measured zero)' : ''} · ${timeLabel(series, item.book.t)}${evidence ? ` · decrease → rebound: ${evidence.sizes.join(' → ')}` : ''}`}</title>
           </rect>;
         })}
         <text x={x + geometry.column / 2} y={geometry.bottom + 24} textAnchor="middle">{timeLabel(series, item.book.t)}</text>
         <text x={x + geometry.column / 2} y={geometry.bottom + 40} textAnchor="middle" className={fence ? 'lab-depth__fence-label' : ''}>{fence ? 'SEGMENT FENCE' : gap !== null ? `gap ${elapsed(gap)}` : 'first observed'}</text>
         {item.omitted > 0 && <text x={x + geometry.column / 2} y={geometry.bottom + 55} textAnchor="middle" className="lab-depth__omission">
-          <title>{item.omitted} observed rows omitted from this column by the render cap; included in sample totals. Omitted rows are not inferred zero or missing.</title>
+          <title>{`${item.omitted} observed rows omitted from this column by the render cap; included in sample totals. Omitted rows are not inferred zero or missing.`}</title>
           {item.omitted} omitted
         </text>}
       </g>;
@@ -215,7 +215,7 @@ export function DepthMap({ series, bins, selected, onSelect }: PlotProps) {
           {sample && <rect x={geometry.left + index * geometry.column + 3} y={geometry.top - 6} width={geometry.column - 6}
             height={geometry.bottom - geometry.top + 12} className="lab-depth__selection" />}
           {patternCells.map((cell, position) => <rect key={position} x={cell.x} y={cell.y} width={cell.width} height={cell.height} className="lab-depth__pattern-selection">
-            <title>Selected three-observation pattern · {cell.row.size} base units</title>
+            <title>{`Selected three-observation pattern · ${cell.row.size} base units`}</title>
           </rect>)}
           {activeCell && <rect x={activeCell.x} y={activeCell.y} width={activeCell.width} height={activeCell.height} className="lab-depth__row-selection" />}
         </svg>

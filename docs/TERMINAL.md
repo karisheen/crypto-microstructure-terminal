@@ -148,6 +148,22 @@ trades. `owner_busy; last_completed_presentation` marks a diagnostic held snapsh
 not fresh market evidence or proof of lost history. Terminal recovery and quote
 recovery are distinct; native book and trade readiness must each qualify again.
 
+**Perp lens** inspects already supplied, qualified native perpetual context; it
+does not request another feed. An in-memory pin compares observations only within
+the same market, metadata, owner/epoch and monitor clock, with both original
+receive-monotonic timestamps present and the current receipt strictly later.
+Elapsed time uses those monotonic receipts, not receive-wall or exchange time.
+Missing clock evidence, a changed clock or an equal/backward receipt makes the
+comparison unavailable; a wall-clock correction never supplies elapsed time.
+Inspect each field's age and units independently. Funding is the supplied raw
+fraction, also shown as `raw fraction × 10,000` bp. An eligible pin comparison
+shows `10,000 × (current raw fraction − pinned raw fraction)` bp, not a verified
+same-period rate change. This quote lane supplies no rate interval; Hyperliquid's
+documented hourly payment frequency does not establish one or a realized payment.
+No rescaling, annualization or next-payment time is inferred. An absent index
+stays unknown, never an oracle substitute. OI change does not identify long/short
+ownership, and unchanged base OI repriced at a new mark is not new positioning.
+
 The price-first desk retains all six themes, keyboard controls and narrow
 Book/Tape access. Display preferences are tab-local and ephemeral, without
 overwriting ordinary saved preferences. **Source / workspace** switches to the
@@ -411,6 +427,34 @@ is running retained-session flow; native CVD is a rolling receive-window metric.
 Book OBI is not native event OFI. None of these displays changes native financial
 eligibility, accounting or order authority.
 
+**Common adaptive OBI** uses the entire currently selected eligible depth cohort,
+with the same verified base identity/base quantity units and exact quote identity.
+A matching ticker or a USDT/USDC settlement convention does not qualify a merge.
+Missing, ambiguous or ineligible members withhold the result rather than shrinking
+the cohort. Around the exact pooled best-bid/best-ask midpoint, the symmetric
+radius is the shortest distance to an observed outer edge across both sides of
+every member. Every member must cover the band and have both best quotes inside
+it; missing sides, crossed/locked pooled quotes or zero summed depth are unavailable.
+Both price-band endpoints are included. Exact native price/size strings determine
+the band and sums over each input's retained rows, before the separate merged
+ladder's 100-row cap. Bid/ask base-depth readouts retain exact decimal sums;
+the plotted ratio is a floating-point projection. Exact ±100% means actual
+one-sided depth. Two-sided depth that would round or saturate to an endpoint
+is explicitly labeled as bounded inside it, not exactly ±100%.
+The panel discloses midpoint, radius, quote, member count and reasons for
+unavailability. This adaptive band can change between observations: it is
+neither fixed ±1 bp depth, event OFI, full-market depth nor executable liquidity.
+
+OBI EMA α=0.15 covers only bounded contiguous supported observations in that
+same scope. One observation means a changed ordered set of native member book
+revisions/receipts, even if its plotted ratio and depth totals are unchanged.
+Repeated polls or heartbeats do not increase the count. These are distinct
+observed member snapshot sets, not every exchange event or synchronized books.
+Unavailability or an owner, epoch, metadata, cohort or rewind boundary clears
+continuity; recovery does not smooth across the break. Trade-only gaps and
+trade-study setting changes preserve OBI history when book support and its scope
+remain unchanged. An unavailable current OBI is not a measured zero.
+
 Session/generation/source/instrument boundaries clear obsolete presentation
 history. Price Action, footprint and interval-based studies share the global
 choices **1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 8h, 12h, 1d, 3d, 1w, 1M**.
@@ -578,11 +622,27 @@ optional exchange time retain their separate meanings. Filter the returned sampl
 select a row and expand **Exact event envelope**. A truncated delivery has no safe
 event-offset continuation; no suffix is silently treated as empty.
 
+Bookmarks retain bounded, in-memory admitted rows for comparison, not a saved
+recording or permission to read more history. Owner, generation, clock, metadata
+and rewind fences still apply. Both the selected event and its bookmark retain
+continuity warnings: a native **rejection**, like a gap/reset/source change or
+disconnect, breaks continuity; an ordinary acknowledgement does not establish
+fresh evidence. This native rejection is distinct from an HTTP generation conflict.
+
 Opening an analytical lens does not select a historical chart pixel or rewind the
 current book. **Stage delivery for seek** copies a proved delivery into the shared
-transport; **Seek** is a separate reconstruction. A recorded continuity gap can
-coexist with a complete capture; subsequent source changes and snapshots do not
-backfill missing observations. See the [PR 4 history contract](terminal-b2-pr4/history.md).
+transport; staging a bookmark likewise changes only the seek intent. **Seek** is
+a separate reconstruction, never an implicit consequence of selecting or pinning
+a row. A recorded continuity gap can coexist with a complete capture; subsequent
+source changes and snapshots do not backfill missing observations.
+
+Original receipt, admission frontier and publication are different clocks or
+stages. Optional event publication stamps describe the recorded publishing stage,
+not browser paint or guaranteed availability to every consumer. Missing stamps
+stay unavailable; compare them only within their recorded clock/scope, never
+against today's monotonic clock or a presentation Frame's publication time.
+See [replay clock limits](REPLAY.md#clock-identity-and-hashes) and the
+[PR 4 history contract](terminal-b2-pr4/history.md).
 
 ## Integrated native charts
 

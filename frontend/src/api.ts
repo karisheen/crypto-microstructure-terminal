@@ -131,6 +131,8 @@ export interface MarketReadiness {
 }
 export interface QuoteLane {
   channel: string; exchange_ns: string | null; received_wall_ns: string; age_ns: string;
+  /** Original monitor receipt; comparable only with the same monitor clock_id. */
+  received_mono_ns?: string;
   bid?: string; ask?: string; bid_size?: string; ask_size?: string; mid?: string; spread?: string;
   last?: string; mark?: string; oracle?: string; index?: string; funding?: string; open_interest?: string;
   day_notional_volume?: string;
@@ -141,6 +143,8 @@ export interface QuoteRow {
   reason: string | null; epoch: number; touch: QuoteLane | null; context: QuoteLane | null;
 }
 export interface QuoteMonitor {
+  /** Opaque monitor-lifetime clock identity; absent on legacy presentations. */
+  clock_id?: string;
   rows: QuoteRow[]; limit: number; stale_ns: string;
   connections: number; subscriptions: number; attempts: number; messages: number; payload_bytes: number;
 }
@@ -209,6 +213,8 @@ export interface VisualColumn {
   id: string; time_ns: string; end_ns: string; segment_id: string; asof: Reference | null;
   eligible: boolean; reasons: string[]; liquidity_hash: string; cells: [string | null, string | null][];
   best_bid: string | null; best_ask: string | null; cvd: Metric | null; ofi: Metric | null; candle: Candle | null;
+  /** Exact pre-grid midpoint ±1 bp base sums; omitted/null means no usable evidence. */
+  depth_1bp?: { bid_base: string; ask_base: string } | 'uncovered' | 'work_limit' | null;
 }
 export interface PlotTrade {
   id: string; time_ns: string; price: string; base_quantity: string | null; taker_side: string;

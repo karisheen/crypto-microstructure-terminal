@@ -330,7 +330,7 @@ async function run() {
       credentials_forwarded: false, provider_requests: false, storage_injection: false,
       raw_payload_retention: false, idle_requested_ms: 3500, stress_requested_ms: options.baseline ? null : 1000 },
     observations: [
-      'All timing is monotonic driver observation, not exchange-to-screen latency or proof of physical paint.',
+      'Driver intervals use monotonic driver timing; elapsed_ms spans process-sampling snapshots, while raf.duration_ms and frame gaps use Chromium animation-frame timestamps. None proves physical paint or exchange-to-screen latency.',
       'Launch starts at backend spawn after Chromium setup; startup includes health/source safety checks. DOM times include observer delivery overhead.',
       'The same route guards, document-start touch observer and CDP collection apply to baseline and candidate; no app state is patched.',
       'DOM readiness and two animation-frame opportunities are separate from independent WebSocket native evidence.',

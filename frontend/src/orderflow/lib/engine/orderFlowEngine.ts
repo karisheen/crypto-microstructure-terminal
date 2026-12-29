@@ -493,15 +493,6 @@ export function computeVolumeProfile(
 }
 
 // ----------------------------------------------------------
-// Compute OBI
-// ----------------------------------------------------------
-export function computeOBI(bidVolume: number, askVolume: number): number {
-  const total = bidVolume + askVolume;
-  if (total === 0) return 0;
-  return (bidVolume - askVolume) / total;
-}
-
-// ----------------------------------------------------------
 // Rolling Z-Score
 // ----------------------------------------------------------
 export function computeZScore(window: number[], value: number): number {

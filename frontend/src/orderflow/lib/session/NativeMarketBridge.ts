@@ -4,7 +4,7 @@ import type { DisplayStatus, TerminalStore } from "@/lib/store/terminalStore";
 import type { FlowBar, NormalizedOrderBook, NormalizedTrade, VenueConnection } from "@/lib/types/market";
 import { displayCohort, displayMarketType, displaySymbol, displayVenue, exactDisplayCohort } from "@/lib/config/instruments";
 import { aggregateBooks, computeBandObi } from "@/lib/aggregation/marketAggregation";
-import { computeOBI, computeVolumeProfile } from "@/lib/engine/orderFlowEngine";
+import { computeVolumeProfile } from "@/lib/engine/orderFlowEngine";
 import { DisplayStudies } from "@/lib/aggregation/displayStudies";
 import { resolveTickSize } from "@/lib/engine/analytics";
 
@@ -55,7 +55,12 @@ export class NativeMarketBridge {
   private bookKey = "";
   private projectedBooks = new Map<string, NormalizedOrderBook>();
   private aggregate: TerminalStore["aggregatedBook"] = null;
-  private band: { bidVolume: number; askVolume: number } | null = null;
+  private obi: TerminalStore["currentOBI"] = null;
+  private depthIdentity = "";
+  private depthAdmission = "";
+  private depthClock: string | null = null;
+  private admittedPrimary: Instrument | null = null;
+  private failure: string | null = null;
   private bookReasons: string[] = [];
   private profileArea = NaN;
 
@@ -121,7 +126,12 @@ export class NativeMarketBridge {
     this.bookKey = "";
     this.projectedBooks = new Map();
     this.aggregate = null;
-    this.band = null;
+    this.obi = null;
+    this.depthIdentity = "";
+    this.depthAdmission = "";
+    this.depthClock = null;
+    this.admittedPrimary = null;
+    this.failure = null;
     this.bookReasons = [];
     this.profileArea = NaN;
     this.sourceIdentities.clear();
@@ -163,11 +173,24 @@ export class NativeMarketBridge {
     if (!this.scope || page.session_id !== this.scope.sessionId || page.generation !== this.scope.generation ||
         !page.source_identity) return false;
     if (!page.gap && compareCursor(page.cursor, this.cursor) < 0) return false;
+    this.failure = null;
+    this.depthClock = page.now?.clock_id ?? null;
+    const admission = JSON.stringify([page.source_identity, this.depthClock]);
+    const previousAdmission = this.store.getState().nativeAdmission;
+    const rewind = page.gap && compareCursor(page.cursor, this.cursor) < 0;
+    const depthRewind = rewind ||
+      (previousAdmission !== null && BigInt(page.highwater) < BigInt(previousAdmission.highwater));
+    if (depthRewind || admission !== this.depthAdmission) {
+      this.clearObi();
+      this.bookKey = "";
+      this.depthAdmission = admission;
+    }
     const frontier = page.display_frontier_ns === null ? NaN : displayMilliseconds(page.display_frontier_ns);
     this.displayTimeMs = Number.isFinite(frontier) ? frontier : null;
     if (page.display_frontier_ns !== null && this.displayTimeMs === null) this.reasons.add("Native source frontier outside plotting range");
     // A response is a complete current book cohort, not a patch: remove vanished books.
     this.instruments = new Map(page.instruments.map(instrument => [instrument.instrument_id, instrument]));
+    this.admittedPrimary = this.instruments.get(this.scope.primary.instrument_id) ?? null;
     this.instruments.set(this.scope.primary.instrument_id, this.scope.primary);
     const available = this.available();
     const admitted = new Set(available.map(instrument => instrument.instrument_id));
@@ -199,7 +222,6 @@ export class NativeMarketBridge {
       this.store.getState().setSelectedVenues([...new Set(available.map(displayVenue))]);
     }
     const gapCursor = `${page.cursor.delivery}:${page.cursor.event}`;
-    const rewind = page.gap && compareCursor(page.cursor, this.cursor) < 0;
     if (page.gap && this.lastGapCursor !== gapCursor) {
       this.lastGapCursor = gapCursor;
       this.gap = true;
@@ -300,8 +322,19 @@ export class NativeMarketBridge {
   }
 
   fail(message: string): void {
-    const status = this.store.getState().displayStatus;
-    this.store.setState({ displayStatus: { ...status, reasons: [...new Set([...status.reasons, message])] } });
+    this.failure = message;
+    // A failed observation cannot certify the cached book as current. Recovery
+    // must pass through a newly accepted complete native snapshot.
+    this.books = [];
+    this.publish([]);
+  }
+
+  private clearObi(): void {
+    this.obi = null;
+    const state = this.store.getState();
+    if (state.currentOBI !== null || state.obiHistory.length) {
+      this.store.setState({ currentOBI: null, obiHistory: [] });
+    }
   }
 
   private available(): Instrument[] {
@@ -342,7 +375,7 @@ export class NativeMarketBridge {
   private plotBook(book: NativeMarketBook, instrument: Instrument): NormalizedOrderBook | null {
     const levels = [...book.bids, ...book.asks];
     if (levels.some(level => level.base_quantity === null || !Number.isFinite(Number(level.base_quantity)) || !Number.isFinite(Number(level.price)))) {
-      this.reasons.add("Native base depth quantity unavailable"); return null;
+      return null;
     }
     if (!book.eligibility?.eligible) return null;
     const timestamp = Number(BigInt(book.asof.receive_wall_ns) / 1_000_000n);
@@ -404,7 +437,8 @@ export class NativeMarketBridge {
     const state = this.store.getState();
     // Include complete native evidence, not only revision: quality, eligibility,
     // exact provenance and metadata can change independently of depth revision.
-    const bookKey = JSON.stringify([cohort, this.books]);
+    const aggregateMode = state.venue === "all-perps" || state.venue === "all-spot";
+    const bookKey = JSON.stringify([aggregateMode, cohort, this.books, this.admittedPrimary, this.scope?.comparisonIds, state.selectedVenues, this.failure]);
     const booksChanged = bookKey !== this.bookKey;
     let connections: VenueConnection[] | undefined;
     if (booksChanged) {
@@ -422,6 +456,7 @@ export class NativeMarketBridge {
         if (!q.capture_complete) qualityReasons.add("Native capture incomplete");
         const book = this.plotBook(native, instrument);
         if (book) books.set(instrument.instrument_id, book);
+        else if (native.eligibility?.eligible) qualityReasons.add("Native base depth quantity unavailable");
         nextConnections.push({ venue: instrument.venue,
           status: native.eligibility?.eligible && book ? "live" : "stale",
           lastHeartbeat: book?.timestamp ?? 0, reconnectAttempts: 0,
@@ -432,20 +467,86 @@ export class NativeMarketBridge {
       if (cohort.length > 1) qualityReasons.add("Display cohort only; costs and paper use native primary");
       if (!books.size && !ambiguous) qualityReasons.add("No eligible native depth in selected display cohort");
       if (ambiguous) qualityReasons.add("Aggregate withheld: multiple owned products share a venue; select the primary to inspect it alone");
+      const previousBooks = this.projectedBooks;
       this.projectedBooks = books;
       this.aggregate = ambiguous ? null : aggregateBooks(books);
-      this.band = this.aggregate ? computeBandObi(books, this.aggregate) : null;
+      const expectedIds = aggregateMode && this.scope?.sourceMode === "live"
+        ? [primary.instrument_id, ...(this.scope.comparisonIds ?? [])] : cohort.map(instrument => instrument.instrument_id);
+      const missingSelection = expectedIds.some(id => !selected.has(id)) ||
+        (aggregateMode && this.scope?.sourceMode !== "live" &&
+          state.selectedVenues.some(venue => !cohort.some(instrument => instrument.venue === venue)));
+      const unit = cohort[0];
+      const natives = this.books.filter(native => selected.has(native.instrument_id));
+      let unavailable: string | null = this.failure ? "native observation failed" :
+        ambiguous ? "ambiguous selected products" :
+        missingSelection || !cohort.length ? "selected cohort metadata missing or incompatible" :
+        selected.has(primary.instrument_id) && (!this.admittedPrimary ||
+          this.admittedPrimary.metadata_version !== primary.metadata_version ||
+          this.admittedPrimary.metadata_status !== primary.metadata_status ||
+          this.admittedPrimary.base.asset_id !== primary.base.asset_id ||
+          this.admittedPrimary.quote.asset_id !== primary.quote.asset_id) ? "primary metadata does not match admission" :
+        cohort.some(instrument => instrument.metadata_status !== "verified") ? "unverified instrument metadata" :
+        cohort.some(instrument => instrument.base.asset_id !== unit?.base.asset_id ||
+          instrument.quote.asset_id !== unit?.quote.asset_id) ? "selected cohort has different base or quote units" :
+        natives.length !== cohort.length || new Set(natives.map(native => native.instrument_id)).size !== cohort.length
+          ? "selected cohort depth missing or ambiguous" : null;
+      if (!unavailable) {
+        for (const native of natives) {
+          const instrument = selected.get(native.instrument_id)!;
+          if (native.metadata_version !== instrument.metadata_version ||
+              (native.key && (native.key.instrument_id !== instrument.instrument_id ||
+                native.key.venue !== instrument.venue || native.key.api_family !== instrument.api_family))) {
+            unavailable = "book metadata does not match selected instrument";
+            break;
+          }
+          if (!native.eligibility?.eligible || !books.has(native.instrument_id)) {
+            unavailable = "selected cohort contains ineligible or unvalued depth";
+            break;
+          }
+          if (!this.depthClock || native.asof.clock_id !== this.depthClock) {
+            unavailable = "book clock does not match admitted source clock";
+            break;
+          }
+        }
+      }
+      const identity = JSON.stringify([
+        [...cohort].sort((a, b) => a.instrument_id.localeCompare(b.instrument_id)),
+        natives.sort((a, b) => a.instrument_id.localeCompare(b.instrument_id)).map(native => [
+          native.instrument_id, native.key, native.metadata_version, native.segment_id,
+          native.connection_epoch, native.asof.session_id, native.asof.clock_id,
+        ]),
+      ]);
+      const backwardsBook = natives.some(native => {
+        const previous = previousBooks.get(native.instrument_id)?.native;
+        return previous && previous.asof.clock_id === native.asof.clock_id &&
+          BigInt(native.asof.receive_mono_ns) < BigInt(previous.asof.receive_mono_ns);
+      });
+      if (identity !== this.depthIdentity || backwardsBook) this.clearObi();
+      this.depthIdentity = identity;
+      const band = unavailable ? null : computeBandObi(books);
+      if (!band && !unavailable) unavailable = "no supported positive common symmetric band";
+      // Sorted member revisions and exact receipts distinguish observations even
+      // when the projected band and maximum wall millisecond are unchanged.
+      // Page cursors, frontiers and heartbeat quality are not book observations.
+      this.obi = band && this.aggregate && unit
+        ? { ...band, timestamp: this.aggregate.timestamp, quote: unit.quote.asset_id, members: cohort.length,
+          revisionKey: JSON.stringify([this.depthAdmission, identity, natives.map(native => [
+            native.revision, native.asof.ingest_ordinal, native.asof.event_index,
+            native.asof.receive_mono_ns, native.asof.receive_wall_ns, native.asof.exchange_event_wall_ns,
+          ])]) } : null;
+      if (unavailable) qualityReasons.add(`OBI unavailable: ${unavailable}`);
       this.bookReasons = [...qualityReasons];
       if (JSON.stringify(Object.fromEntries(nextConnections.map(connection => [connection.venue, connection]))) !==
           JSON.stringify(state.connections)) connections = nextConnections;
     }
     const qualityReasons = [...this.bookReasons];
+    if (this.failure) qualityReasons.push(this.failure);
     if (history) qualityReasons.push("Subscription history is tape-only, excluded from ordered studies");
     if (unknown) qualityReasons.push("Unknown aggressor side contributes volume, not signed delta");
     const { candle, session, liveBar } = this.studies;
     const profileChanged = candlesChanged || state.valueAreaPct !== this.profileArea;
     this.profileArea = state.valueAreaPct;
-    const aggregate = this.aggregate, band = this.band;
+    const aggregate = this.aggregate;
     if (plotted.length || candlesChanged || profileChanged || booksChanged) {
       state.applyMarketDataBatch({
         trades: plotted, orderBook: this.projectedBooks.get(primary.instrument_id) ?? null, aggregatedBook: aggregate,
@@ -458,7 +559,7 @@ export class NativeMarketBridge {
           open: session.open, high: session.high, low: session.low, change: session.last - session.open,
           changePct: session.open ? (session.last / session.open - 1) * 100 : 0, volume: session.volume,
           timestamp: liveBar?.time ?? session.startTime } : null) : state.ticker,
-        obi: band && aggregate ? { timestamp: aggregate.timestamp, value: computeOBI(band.bidVolume, band.askVolume), ...band } : null,
+        obi: this.obi,
         flowBars: completedBars,
         liveBar: studiesChanged ? (liveBar ? { ...liveBar } : null) : state.liveBar,
         session: studiesChanged ? (session ? { ...session } : null) : state.session,

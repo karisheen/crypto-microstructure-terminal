@@ -663,6 +663,17 @@ test('a genuine history rejection revokes bookmarks and fences retained rows unt
   expect(ledger.writes).toEqual(writes);
 });
 
+async function stagingGuidance(page: Page, actionName: string) {
+  const explanation = 'Stage fills Seek delivery only; press Seek to reconstruct.';
+  await expect(docket(page).getByText(explanation, { exact: false })).toBeVisible();
+  await expect(docket(page).getByRole('button', { name: actionName, exact: true })).toBeVisible();
+  const visibleText = await docket(page).innerText();
+  const guidance = visibleText.indexOf(explanation), action = visibleText.indexOf(actionName);
+  expect(guidance).toBeGreaterThanOrEqual(0);
+  expect(action).toBeGreaterThanOrEqual(0);
+  expect(guidance).toBeLessThan(action);
+}
+
 test('contextual lenses retain exact evidence and staging hands off to one explicit seek owner', async ({ page }) => {
   const frame = await admittedDemo(page);
   const window = await readWindow(page, frame);
@@ -670,6 +681,7 @@ test('contextual lenses retain exact evidence and staging hands off to one expli
   expect(index).toBeGreaterThanOrEqual(0);
   const selected = window.expected[index];
   await exactSelection(page, index, selected.event, true);
+  await stagingGuidance(page, 'Stage delivery for seek');
   const ledger = ledgers.get(page)!;
   const writes = [...ledger.writes];
   const reads = ledger.history.length;
@@ -771,6 +783,7 @@ test('two exact demo bookmarks survive filters and window reads, stage only, the
   const stage = bookmarks.getByRole('button', { name: `Stage bookmarked delivery ${chosen[0].delivery}`, exact: true });
   await stage.scrollIntoViewIfNeeded();
   await expect(stage).toBeVisible();
+  await stagingGuidance(page, `Stage bookmarked delivery ${chosen[0].delivery}`);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const finalReads = ledger.history.length;
   await stage.focus();

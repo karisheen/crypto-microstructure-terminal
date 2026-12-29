@@ -147,9 +147,31 @@ jobs:
         with:
           node-version: "22.22.0"
       - name: Download Chromium coverage receipts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: chromium-coverage-*
-          path: reports
+          path: ${{ runner.temp }}/chromium-receipts
+          digest-mismatch: error
+          skip-decompress: true
       - name: Verify Chromium partition
-        run: node tools/chromium-report.mjs reports/chromium-coverage-discovery/discovery.json reports/chromium-coverage-{1,2,3}/report.json
+        run: |
+          # The action's bundled ZIP reader still uses deprecated Buffer().
+          # Read only the expected member, never extract archive-supplied paths.
+          receipts="$RUNNER_TEMP/chromium-receipts"
+          shopt -s nullglob dotglob
+          for id in discovery 1 2 3; do
+            files=("$receipts/chromium-coverage-$id"/*)
+            if [[ ${#files[@]} -ne 1 || ! -f ${files[0]} ]]; then
+              echo "::error::Expected one archive for Chromium receipt $id"
+              exit 1
+            fi
+            member=report.json
+            if [[ $id == discovery ]]; then member=discovery.json; fi
+            contents=$(unzip -Z1 "${files[0]}")
+            if [[ $contents != "$member" ]]; then
+              echo "::error::Expected only $member in Chromium receipt $id"
+              exit 1
+            fi
+            unzip -p "${files[0]}" "$member" > "$receipts/$id.json"
+          done
+          node tools/chromium-report.mjs "$receipts"/{discovery,1,2,3}.json

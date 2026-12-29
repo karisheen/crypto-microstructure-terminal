@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect, type Locator } from '@playwright/test';
 import { test } from './display-fixture';
 
 const perpetual = 'hyperliquid:info:perpetual:HYPE';
@@ -19,6 +19,76 @@ function premiumEquals(displayed: string, mark: string, reference: string) {
   }
   const [m, md] = fraction(mark), [r, rd] = fraction(reference), [p, pd] = fraction(displayed);
   expect(p * md * r).toBe((m * rd - r * md) * 10000n * pd);
+}
+
+interface Observation {
+  qualified: boolean;
+  current: Record<string, string>;
+  pinned: Record<string, string>;
+  delta: Record<string, string>;
+  mono: string;
+  pinMono: string;
+  scope: string | null | undefined;
+  pinScope: string | null | undefined;
+  clock: string | null | undefined;
+  pinClock: string | null | undefined;
+  elapsed: string | undefined;
+}
+
+async function readObservation(lens: Locator): Promise<Observation> {
+  return lens.evaluate(node => {
+    const text = (cell: Element | null | undefined) => (cell?.querySelector('[data-perp-exact]')?.textContent
+      ?? cell?.querySelector('[data-perp-rounded]')?.textContent ?? cell?.textContent ?? '').trim();
+    const fields = Array.from(node.querySelectorAll('[data-perp-field]'));
+    const pin = node.querySelector('.perp-lens-pin-clocks');
+    const clocks = node.querySelector('section[aria-label="Current context clocks"]');
+    return {
+      qualified: node.querySelector('[role="status"]')?.getAttribute('data-state') === 'current',
+      current: Object.fromEntries(fields.map(cell => [cell.getAttribute('data-perp-field')!, text(cell)])),
+      pinned: Object.fromEntries(fields.map(cell => [cell.getAttribute('data-perp-field')!, pin ? text(cell.nextElementSibling) : ''])),
+      delta: Object.fromEntries(Array.from(node.querySelectorAll('[data-perp-delta]'), cell =>
+        [cell.getAttribute('data-perp-delta')!, text(cell)])),
+      mono: text(node.querySelector('[data-perp-current-mono]')),
+      pinMono: text(node.querySelector('[data-perp-pin-mono]')),
+      scope: clocks?.getAttribute('data-perp-scope'),
+      pinScope: pin?.getAttribute('data-perp-scope'),
+      clock: clocks?.getAttribute('data-perp-clock-id'),
+      pinClock: pin?.getAttribute('data-perp-clock-id'),
+      elapsed: node.querySelector('[data-perp-elapsed]')?.textContent?.split(' s ')[0],
+    };
+  });
+}
+
+async function observe(lens: Locator, ready: (sample: Observation) => boolean) {
+  let matched: Observation | undefined;
+  // Read-only polling catches the real half-second partial observation without
+  // combining a readiness check with values read from a later render.
+  await expect.poll(async () => {
+    const sample = await readObservation(lens);
+    if (!ready(sample)) return false;
+    matched = sample;
+    return true;
+  }, { intervals: [50] }).toBe(true);
+  return matched!;
+}
+
+function complete(values: Record<string, string>) {
+  return ['mark', 'oracle', 'funding', 'open-interest'].every(field => !!values[field] && values[field] !== '—')
+    && fraction(values.mark!)[0] > 0n && fraction(values.oracle!)[0] > 0n;
+}
+
+function current(sample: Observation) {
+  return sample.qualified && !!sample.scope && !!sample.clock && /^\d+$/.test(sample.mono);
+}
+
+function partial(sample: Observation) {
+  return current(sample) && !!sample.current.mark && sample.current.mark !== '—'
+    && fraction(sample.current.mark)[0] > 0n
+    && ['oracle', 'funding', 'open-interest'].every(field => sample.current[field] === '—');
+}
+
+function advancing(sample: Observation) {
+  return current(sample) && /^\d+$/.test(sample.pinMono) && BigInt(sample.mono) > BigInt(sample.pinMono);
 }
 
 test('same synthetic Hyperliquid primary opens a request-free native lens with explicit local comparison and keyboard close', async ({ display }) => {
@@ -45,82 +115,105 @@ test('same synthetic Hyperliquid primary opens a request-free native lens with e
   const lens = page.getByRole('dialog', { name: 'Perp lens', exact: true });
   await expect(lens).toBeVisible();
   await expect(lens.getByText('Hyperliquid · default perpetual · synthetic display', { exact: true })).toBeVisible();
+  await expect(lens.getByText('Quotes: USDC · Settlement: USDC · no currency conversion', { exact: true })).toBeVisible();
+  await expect(lens.getByText('Funding: raw-rate interval unknown; payment every 1h (documented). No annualization or realized cashflow.', { exact: true })).toBeVisible();
+  await expect(page.locator('.hero-context-price').filter({ hasText: 'Funding rate (native)' }).locator('small')).toHaveText('Raw fraction · interval unknown');
+  await expect(page.locator('.hero-context-price').filter({ hasText: 'Day volume (native notional)' }).locator('small')).toHaveText('24h · USDC quote units');
   await expect(lens.getByRole('button', { name: 'Close Perp lens', exact: true })).toBeFocused();
   await page.keyboard.press('/');
   await expect(directory).not.toBeVisible();
   await expect(lens.getByRole('button', { name: 'Close Perp lens', exact: true })).toBeFocused();
   const method = lens.locator('.perp-lens-method > summary');
+  await expect(lens.locator('[data-perp-monitor-id]')).not.toBeVisible();
   await method.click();
   await expect(lens.getByText('Rate interval is not supplied by this lane.', { exact: false })).toBeVisible();
+  await expect(lens.locator('[data-perp-monitor-id]')).toBeVisible();
+  await expect(lens.locator('[data-perp-monitor-id]')).not.toHaveText('Not supplied');
   await method.click();
-  await expect(lens.locator('[data-perp-field="funding"]')).not.toHaveText('—');
   await expect(lens.locator('[data-perp-pin-time]')).toHaveCount(0);
-  const sample = await lens.evaluate(node => Object.fromEntries(Array.from(node.querySelectorAll('[data-perp-field]'), cell =>
-    [cell.getAttribute('data-perp-field')!, (cell.querySelector('[data-perp-exact]')?.textContent
-      ?? cell.querySelector('[data-perp-rounded]')?.textContent ?? cell.textContent)!.trim()])));
+  const missing = await observe(lens, partial);
+  premiumEquals(missing.current['oracle-premium']!, missing.current.mark!, missing.current.oracle!);
+  expect(missing.current['funding-bp']).toBe('—');
+  const supplied = await observe(lens, sample => current(sample) && complete(sample.current)
+    && BigInt(sample.mono) > BigInt(missing.mono));
+  const sample = supplied.current;
   premiumEquals(sample['oracle-premium']!, sample.mark!, sample.oracle!);
   if (sample.index !== undefined) premiumEquals(sample['index-premium']!, sample.mark!, sample.index);
-  if (sample.funding === '—') expect(sample['funding-bp']).toBe('—');
-  else {
-    const [funding, fundingD] = fraction(sample.funding!), [bp, bpD] = fraction(sample['funding-bp']!);
-    expect(bp * fundingD).toBe(funding * 10000n * bpD);
-  }
+  const [funding, fundingD] = fraction(sample.funding!), [bp, bpD] = fraction(sample['funding-bp']!);
+  expect(bp * fundingD).toBe(funding * 10000n * bpD);
 
+  // Keep real actions scoped to supplied inputs as well: readiness from an
+  // earlier render must not allow a partial observation to become the pin.
+  const qualifiedLens = lens
+    .filter({ has: page.locator('[role="status"][data-state="current"]') })
+    .filter({ has: page.locator('[data-perp-field="mark"]').filter({ hasText: /^\d+(?:\.\d+)?$/ }) })
+    .filter({ has: page.locator('[data-perp-field="oracle"]').filter({ hasText: /^\d+(?:\.\d+)?$/ }) })
+    .filter({ has: page.locator('[data-perp-field="funding"]').filter({ hasText: /^[+-]?\d+(?:\.\d+)?$/ }) })
+    .filter({ has: page.locator('[data-perp-field="open-interest"]').filter({ hasText: /^\d+(?:\.\d+)?$/ }) });
   const premium = lens.locator('[data-perp-field="oracle-premium"]');
   await expect(premium.locator('[data-perp-rounded]')).toHaveText(/^(?:≈ )?[+-]?(?:<)?\d+\.\d{2} bp$/);
-  await premium.locator('summary').focus();
+  await qualifiedLens.locator('[data-perp-field="oracle-premium"] summary').focus();
   await page.keyboard.press('Enter');
   await expect(premium.locator('[data-perp-exact]')).toBeVisible();
   await page.keyboard.press('Enter');
   await expect(premium.locator('[data-perp-exact]')).not.toBeVisible();
 
-  await lens.getByRole('button', { name: 'Pin current observation', exact: true }).click();
+  const beforePin = await observe(lens, partial);
+  await qualifiedLens.getByRole('button', { name: 'Pin current observation', exact: true }).click();
   await expect(lens.locator('[data-perp-pin-time]')).toBeVisible();
-  await expect(lens.locator('[data-perp-elapsed]')).toBeVisible();
-  const comparison = await lens.evaluate(node => ({
-    pin: node.querySelector('[data-perp-pin-time]')!.textContent!,
-    current: node.querySelector('section[aria-label="Current context clocks"] dd')!.textContent!,
-    elapsed: node.querySelector('[data-perp-elapsed]')!.textContent!.split(' s ')[0]!,
-    oi: node.querySelector('[data-perp-field="open-interest"]')!.textContent!,
-    oldOi: node.querySelector('[data-perp-field="open-interest"]')!.nextElementSibling!.textContent!,
-    delta: node.querySelector('[data-perp-delta="open-interest"]')!.textContent!,
-  }));
-  expect(BigInt(comparison.current)).toBeGreaterThan(BigInt(comparison.pin));
-  const [elapsed, elapsedD] = fraction(comparison.elapsed);
-  expect(elapsed * 1000000000n).toBe((BigInt(comparison.current) - BigInt(comparison.pin)) * elapsedD);
-  if (comparison.oi === '—' || comparison.oldOi === '—') expect(comparison.delta).toBe('—');
-  else {
-    const [oi, oiD] = fraction(comparison.oi), [old, oldD] = fraction(comparison.oldOi), [delta, deltaD] = fraction(comparison.delta);
-    expect(delta * oiD * oldD).toBe((oi * oldD - old * oiD) * deltaD);
+  const pinned = await readObservation(lens);
+  expect(complete(pinned.pinned)).toBe(true);
+  expect(BigInt(pinned.pinMono)).toBeGreaterThan(BigInt(beforePin.mono));
+
+  // The next real partial context must replace, not carry forward, these
+  // fields even though the historical pin contains all three.
+  const unavailable = await observe(lens, sample => partial(sample) && advancing(sample));
+  expect(unavailable.pinMono).toBe(pinned.pinMono);
+  expect(complete(unavailable.pinned)).toBe(true);
+  expect(unavailable.current['oracle-premium']).toBe('—');
+  expect(unavailable.current['funding-bp']).toBe('—');
+  for (const field of ['open-interest', 'oracle-premium', 'funding-bp']) {
+    expect(unavailable.delta[field]).toBe('—');
   }
+
+  const comparison = await observe(lens, sample => advancing(sample) && complete(sample.current) && complete(sample.pinned)
+    && BigInt(sample.mono) > BigInt(unavailable.mono));
+  await expect(lens.locator('[data-perp-elapsed]')).toBeVisible();
+  expect(comparison.scope).toBeTruthy();
+  expect(comparison.pinScope).toBe(comparison.scope);
+  expect(comparison.clock).toBeTruthy();
+  expect(comparison.pinClock).toBe(comparison.clock);
+  expect(BigInt(comparison.mono)).toBeGreaterThan(BigInt(comparison.pinMono));
+  expect(comparison.elapsed).toBeTruthy();
+  const [elapsed, elapsedD] = fraction(comparison.elapsed!);
+  expect(elapsed * 1000000000n).toBe((BigInt(comparison.mono) - BigInt(comparison.pinMono)) * elapsedD);
+  const [currentOi, currentOiD] = fraction(comparison.current['open-interest']!);
+  const [pinnedOi, pinnedOiD] = fraction(comparison.pinned['open-interest']!);
+  const [deltaOi, deltaOiD] = fraction(comparison.delta['open-interest']!);
+  expect(deltaOi * currentOiD * pinnedOiD).toBe((currentOi * pinnedOiD - pinnedOi * currentOiD) * deltaOiD);
   const bpChange = lens.locator('[data-perp-delta="oracle-premium"]');
   await expect(bpChange.locator('[data-perp-rounded]')).toHaveText(/^(?:≈ )?[+-]?(?:<)?\d+\.\d{2} bp$/);
   await bpChange.locator('summary').click();
   await expect(bpChange.locator('[data-perp-exact]')).toBeVisible();
   // Inline inspection stays selected across real observations and focus departure.
-  const currentClock = lens.locator('section[aria-label="Current context clocks"] dd').first();
-  const inspectedTime = await currentClock.textContent();
+  const inspectedTime = await lens.locator('[data-perp-current-mono]').textContent();
   await lens.getByRole('heading', { name: 'Observation change', exact: true }).click();
-  await expect(currentClock).not.toHaveText(inspectedTime!);
+  const premiumChange = await observe(lens, sample => advancing(sample) && complete(sample.current) && complete(sample.pinned)
+    && BigInt(sample.mono) > BigInt(inspectedTime!));
   await expect(bpChange.locator('details')).toHaveAttribute('open', '');
   await expect(bpChange.locator('[data-perp-exact]')).toBeVisible();
-  // Read a single rendered observation so advancing context cannot mix samples.
-  const premiumChange = await lens.evaluate(node => {
-    const row = node.querySelector('[data-perp-field="oracle-premium"]')!;
-    return {
-      current: row.querySelector('[data-perp-exact]')!.textContent!,
-      pinned: row.nextElementSibling!.querySelector('[data-perp-exact]')!.textContent!,
-      delta: node.querySelector('[data-perp-delta="oracle-premium"] [data-perp-exact]')!.textContent!,
-    };
-  });
-  const [currentBp, currentD] = fraction(premiumChange.current);
-  const [pinnedBp, pinnedD] = fraction(premiumChange.pinned);
-  const [deltaBp, deltaD] = fraction(premiumChange.delta);
-  expect(deltaBp * currentD * pinnedD).toBe((currentBp * pinnedD - pinnedBp * currentD) * deltaD);
+  const [currentBp, currentBpD] = fraction(premiumChange.current['oracle-premium']!);
+  const [pinnedBp, pinnedBpD] = fraction(premiumChange.pinned['oracle-premium']!);
+  const [deltaBp, deltaBpD] = fraction(premiumChange.delta['oracle-premium']!);
+  expect(deltaBp * currentBpD * pinnedBpD).toBe((currentBp * pinnedBpD - pinnedBp * currentBpD) * deltaBpD);
   // Replacing the pin briefly removes comparison eligibility, not the selected disclosure.
-  const oldPinTime = await lens.locator('[data-perp-pin-time]').textContent();
-  await lens.getByRole('button', { name: 'Replace pin with current', exact: true }).click();
-  await expect(lens.locator('[data-perp-pin-time]')).not.toHaveText(oldPinTime!);
+  const beforeReplace = await observe(lens, partial);
+  await qualifiedLens.getByRole('button', { name: 'Replace pin with current', exact: true }).click();
+  await expect(lens.locator('[data-perp-pin-mono]')).not.toHaveText(beforeReplace.pinMono);
+  const replacement = await readObservation(lens);
+  expect(complete(replacement.pinned)).toBe(true);
+  expect(BigInt(replacement.pinMono)).toBeGreaterThan(BigInt(beforeReplace.mono));
+  await observe(lens, sample => advancing(sample) && complete(sample.current) && complete(sample.pinned));
   await expect(lens.locator('[data-perp-elapsed]')).toBeVisible();
   await expect(bpChange.locator('details')).toHaveAttribute('open', '');
   await expect(bpChange.locator('[data-perp-exact]')).toBeVisible();
@@ -138,7 +231,12 @@ test('same synthetic Hyperliquid primary opens a request-free native lens with e
   }
   await lens.getByRole('button', { name: 'Reset pin', exact: true }).click();
   await expect(lens.locator('[data-perp-pin-time]')).toHaveCount(0);
-  await lens.getByRole('button', { name: 'Pin current observation', exact: true }).click();
+  const beforeClose = await observe(lens, partial);
+  await qualifiedLens.getByRole('button', { name: 'Pin current observation', exact: true }).click();
+  await expect(lens.locator('[data-perp-pin-time]')).toBeVisible();
+  const closingPin = await readObservation(lens);
+  expect(complete(closingPin.pinned)).toBe(true);
+  expect(BigInt(closingPin.pinMono)).toBeGreaterThan(BigInt(beforeClose.mono));
   await page.keyboard.press('Escape');
   await expect(lens).not.toBeVisible();
   await expect(trigger).toBeFocused();

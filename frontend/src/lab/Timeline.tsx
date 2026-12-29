@@ -232,7 +232,7 @@ export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
             event.currentTarget.focus({ preventScroll: true });
           }
         }}>
-        <title>{rangeLabel}; {exactReadout}</title>
+        <title>{`${rangeLabel}; ${exactReadout}`}</title>
         {plot.points.filter(point => !point.bin.closed).map(point => <rect key={point.bin.start.toString()}
           className="flow-timeline-partial" x={point.left} y={2} width={point.right - point.left} height={94} />)}
         {selectedPoint && <rect className="flow-timeline-selection" x={selectedPoint.left} y={2}
@@ -245,7 +245,7 @@ export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
         <g className="flow-timeline-axis">
           <text x={8} y={34}>CVD</text>
           {plot.cvdTicks.map(tick => <text key={tick.value} x={LEFT - 7} y={tick.y + 4} textAnchor="end">
-            <title>{tick.value} base units · local-range linear axis, not zero-based</title>{tick.label}
+            <title>{`${tick.value} base units · local-range linear axis, not zero-based`}</title>{tick.label}
           </text>)}
           {!plot.hasCvd && <text x={LEFT + 8} y={35}>CVD unavailable</text>}
           <text x={8} y={83}>Δ</text>
@@ -259,7 +259,7 @@ export function Timeline({ series, bins, selected, onSelect }: PlotProps) {
           const direction = point.delta === null || point.delta === 0 ? 'flat' : point.delta > 0 ? 'buy' : 'sell';
           const values = quantities(bin);
           return <g key={bin.start.toString()} className={!bin.closed || bin.segment === null || /[1-9]/.test(bin.unknown) ? 'flow-timeline-unsettled' : undefined}>
-            <title>{timeLabel(series, bin.start)}–{timeLabel(series, bin.end)} {timeBasis}; {intervalState(bin)}; known-side delta {values.delta}; CVD {point.cvd === null ? 'unavailable' : bin.cvd}; volume {values.volume} base; buy {values.buy}; sell {values.sell}; unknown {values.unknown}</title>
+            <title>{`${timeLabel(series, bin.start)}–${timeLabel(series, bin.end)} ${timeBasis}; ${intervalState(bin)}; known-side delta ${values.delta}; CVD ${point.cvd === null ? 'unavailable' : bin.cvd}; volume ${values.volume} base; buy ${values.buy}; sell ${values.sell}; unknown ${values.unknown}`}</title>
             {point.delta !== null ? <rect className={`flow-timeline-bar flow-timeline-${direction}`}
               x={point.left + Math.min(1.5, (point.right - point.left) / 4)}
               width={Math.max(.5, point.right - point.left - 3)}

@@ -115,6 +115,9 @@ export function PrimaryQuote({ children }: { children: ReactNode }) {
   const hlDefault = primary && instrument?.venue === 'hyperliquid' && instrument.api_family === 'info'
     && instrument.market_type === 'perpetual' && instrument.dex_namespace === 'default';
   const owner = `${frame?.session_id}:${frame?.generation}:${instrument?.instrument_id}:${instrument?.metadata_version}`;
+  const perpScope = JSON.stringify([monitor?.clock_id, frame?.source.id, frame?.source.mode,
+    frame?.session_id, frame?.generation, instrument?.instrument_id, instrument?.metadata_version,
+    nativeRow?.epoch, monitor?.stale_ns, monitor?.limit]);
   const presentation = { connected, unavailable: !available, healthReasons: frame?.health.reasons };
   const tradePresentation = channelPresentation(trades, 'trades', presentation);
   const bookPresentation = channelPresentation(book, 'book', presentation);
@@ -129,12 +132,13 @@ export function PrimaryQuote({ children }: { children: ReactNode }) {
     <div className="hero-primary-actions">
       {primary && frame?.source.display_only && <PrimaryMonitor key={owner} available={!!available} />}
       {hlDefault && instrument && <PerpLens
-        key={`${owner}:${frame?.source.id}:${row?.epoch}`}
-        scope={`${owner}:${frame?.source.id}:${row?.epoch}`}
+        key={perpScope}
+        scope={perpScope}
+        clockId={monitor?.clock_id}
         lane={context ?? null}
         contextAt={actionTime => monitor ? perpContextAt(nativeRow, instrument, monitor, available,
           frameReceivedAt, budget?.remaining_seconds ?? 0, actionTime) : null}
-        base={instrument.base.ticker} quote={quote} symbol={instrument.native_symbol}
+        base={instrument.base.ticker} quote={quote} settlement={instrument.settlement?.ticker ?? null} symbol={instrument.native_symbol}
         reason={row?.reason ?? null} synthetic={frame?.source.synthetic === true} />}
       {hlDefault && frame?.source.display_only && frame.source.mode === 'live' && frame.source.perpfinder === true &&
         <FundingReference key={owner} available={!!available && !Object.hasOwn(budget?.blocked ?? {}, 'perpfinder')} nativeContext={context ?? null} />}
@@ -153,13 +157,13 @@ export function PrimaryQuote({ children }: { children: ReactNode }) {
         <span>{name === 'mark' ? 'Mark' : 'Oracle'}</span><strong>{context?.[name] ?? '—'}</strong><small>{quote}</small>
       </span>)}
       {instrument?.market_type === 'perpetual' && <>
-        <span className="hero-context-price"><span>Funding rate (native)</span><strong>{context?.funding ?? '—'}</strong></span>
+        <span className="hero-context-price"><span>Funding rate (native)</span><strong>{context?.funding ?? '—'}</strong><small>Raw fraction · interval unknown</small></span>
         <span className="hero-context-price"><span>Open interest</span><strong>{context?.open_interest ?? '—'}</strong><small>{instrument.base.ticker} (base)</small></span>
       </>}
       <span className="hero-freshness" title={`Independent native context observation age; not book/trade age or exchange-to-screen latency. Missing values stay unavailable.${row?.reason ? ` ${row.reason}` : ''}`}>{context ? quoteAge(context) : 'context unavailable'}</span>
       <span className="hero-context-price"><span>Index</span><strong>{context?.index ?? '—'}</strong><small>{quote}</small></span>
       {instrument?.market_type === 'perpetual' && <>
-        <span className="hero-context-price"><span>Day volume (native notional)</span><strong>{context?.day_notional_volume ?? '—'}</strong></span>
+        <span className="hero-context-price"><span>Day volume (native notional)</span><strong>{context?.day_notional_volume ?? '—'}</strong><small>24h · {quote} quote units</small></span>
         {hlDefault && <span className="hero-context-price" title="Documented Hyperliquid payment frequency, not an inferred rate interval or a next-payment countdown."><span>Funding payment</span><strong>Every 1h (documented)</strong></span>}
       </>}
     </div>}

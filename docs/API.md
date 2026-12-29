@@ -348,6 +348,7 @@ Live display Frames add **two sibling fields**, not `monitor.budget`:
 
 ```text
 monitor:{
+  clock_id,
   rows:[{instrument_id,metadata_version,state,reason,epoch,touch,context}],
   limit,stale_ns,connections,subscriptions,attempts,messages,payload_bytes
 }
@@ -377,7 +378,8 @@ Quote row states are `connecting`, `waiting`, `current`, `stale`, `recovering`,
 fresh touch observation, not complete depth, tape, provider approval or financial
 eligibility. ACKs and connection success are not observations.
 `touch` and `context` are independently nullable lanes, each carrying
-`channel`, nullable `exchange_ns`, `received_wall_ns` and `age_ns`.
+`channel`, nullable `exchange_ns`, `received_wall_ns`, `received_mono_ns`
+and `age_ns`.
 Times/ages and optional native `bid`, `ask`, `bid_size`, `ask_size`, `mid`,
 `spread`, `last`, `mark`, `oracle`, `index`, `funding`, `open_interest`,
 `day_notional_volume` values
@@ -387,20 +389,41 @@ not an individually admitted tape print. Native quote, settlement and quantity
 units come from the exact matching instrument/metadata version.
 Hyperliquid `dayNtlVlm` maps unchanged to `context.day_notional_volume` and ages
 with context, not touch. The primary summary and exact inspection retain native
-24-hour quote notional, funding's documented **1h payment interval**, and
-**base-unit OI**. No FX conversion is applied: ordinary default perps are
-USDT-denominated, HYPE/PURR USDC-denominated, independently of settlement
-identity. There is no inferred funding countdown or index proxy.
+24-hour quote notional, the raw funding fraction and **base-unit OI**.
+This monitor lane supplies no funding-rate interval. Hyperliquid's documented
+**hourly payment frequency** is separate from that unknown interval, not evidence
+of a realized payment. Funding bp is `raw fraction × 10,000`; an otherwise
+eligible pin comparison is `10,000 × (current raw fraction − pinned raw fraction)`
+bp, not a verified same-period rate change. No rescaling or annualization is
+applied. No FX conversion is applied: ordinary default perps are USDT-denominated,
+HYPE/PURR USDC-denominated, independently of settlement identity. There is no
+inferred funding countdown or index proxy.
 CDE price-only touches omit quantities and context; contract multipliers do
 not establish Advanced ticker quantity units.
 
 Age uses the monitor's receive-monotonic clock, not exchange or browser wall
 time. Each lane becomes null at `age_ns >= stale_ns`; context can expire
-independently of touch. The browser adds its own monotonic residence since Frame
-receipt and withholds obsolete, disconnected or expired observations. Exchange
-time may be absent; receive-wall time is provenance, not proof of network
-latency. Monitor epoch is a quote connection/scope fence, not the native
-book/tape connection identity or terminal generation.
+independently of touch. `received_mono_ns` is the original decimal-string
+nanosecond receipt used for that lane's age, paired with its existing
+`received_wall_ns` at ingestion. Updates from the same message share that
+receipt pair; separately delivered touch and context retain their own pairs.
+Snapshot reads, duplicate updates, ACKs and heartbeats never restamp observations.
+
+`monitor.clock_id` is opaque and unique to one monitor lifetime. Shared owners,
+watch changes and reconnect epochs retain it; a replacement monitor gets a new
+identity even if its monotonic readings happen to match. Quote elapsed-time
+comparisons require both receipts and the same present clock identity within
+the matching instrument/metadata scope. These additive fields are optional for
+older presentations: a missing receipt or identity means elapsed time is
+unavailable, never a wall-time fallback. The current server sends both.
+
+The browser adds its own monotonic residence since Frame receipt and withholds
+obsolete, disconnected or expired observations; its clock is not the monitor's
+clock. Exchange time may be absent; receive-wall time is provenance that can
+step, not proof of elapsed time or network latency. Monitor epoch is a quote
+connection/scope fence, not the native book/tape connection identity or terminal
+generation. These quote-only clocks neither replace native ingestion references
+nor change native access, subscriptions or analytical eligibility.
 
 `POST /display/watch` requires a live display session and its current generation,
 with 0–48 unique, eligible exact IDs (at most 256 characters per resolved ID).
@@ -577,6 +600,13 @@ trade history on a cursor gap; session/generation/source/instrument changes
 invalidate all display caches. Do not join histories across these fences.
 Trade-history resets preserve independent depth/OBI. Books are current snapshots
 at the query frontier, not reconstructed snapshots at each trade-page cursor.
+The browser's bounded OBI history and EMA α=0.15 admit one observation per changed
+ordered set of member native book revisions/receipts, including changes with
+identical plotted values. Repeated polls, pages or heartbeats of the same set do
+not add observations. This does not count every exchange event or synchronize
+members. Exact decimal base-depth sums remain separate from the floating-point
+plot; exact ±100% is reserved for actual one-sided depth, with two-sided values
+that would round or saturate to an endpoint explicitly bounded inside it.
 
 `retention.floor` is the effective raw/admitted-history inclusive floor;
 `stream_floors` independently retire affected streams. Drop cached rows at or
@@ -613,6 +643,13 @@ where `trade` retains quantity units, taker side/provenance and
 `source_identity` is
 `{session_id:string,segment_id:string,clock_id:string,connection_epoch:string}`:
 the native event's continuity identity, not the terminal session/generation.
+The original event `segment_id` is source provenance, distinct from any scoped
+browser eligibility identity. Native Flow Lab's exact-print inspector instead
+labels the `/visualization` print's `segment_id` **Grid continuity segment**:
+a digest of the visual grid's continuity identity and counter, preferentially
+using book identity. It is not the original event segment or the scoped browser
+eligibility key. A grid continuity segment does not override withheld eligibility
+or establish publication or screen availability at a decision cutoff.
 These financial fields are decimal strings or null, never plotting numbers.
 Native base units and documented linear base-valued contracts use
 `base_quantity = quantity * contract_multiplier`; documented inverse

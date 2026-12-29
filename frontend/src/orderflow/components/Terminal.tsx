@@ -17,7 +17,9 @@ import VolatilityPanel from "@/components/VolatilityPanel";
 import GlobalTooltip from "@/components/GlobalTooltip";
 import StatusBar from "@/components/StatusBar";
 import { GridWorkspace } from "../../grid/GridWorkspace";
-import { NativeControls, NativeChartArea, NativeTools } from "../../integration/NativePanels";
+import type { NativeControls } from "../../integration/NativeControls";
+import type { NativeChartArea } from "../../integration/NativeCharts";
+import type { NativeTools } from "../../integration/NativeTools";
 import { useNativeTerminal } from "../../integration/NativeContext";
 import { QuoteRibbon } from "../../integration/QuoteRibbon";
 import { TaskRail } from "../../navigation/TaskRail";
@@ -37,15 +39,23 @@ import type { FinancialHandoffContext } from "../../navigation/FinancialHandoff"
 import "../../navigation/workstation.css";
 import "../../navigation/capture-workspace.css";
 
-export default function Terminal() {
+interface TerminalProps {
+  native: {
+    NativeControls: typeof NativeControls;
+    NativeChartArea: typeof NativeChartArea;
+    NativeTools: typeof NativeTools;
+  };
+}
+
+export default function Terminal({ native }: TerminalProps) {
   return (
     <MarketSessionProvider>
-      <PrecisionProvider><SessionTerminal /></PrecisionProvider>
+      <PrecisionProvider><SessionTerminal native={native} /></PrecisionProvider>
     </MarketSessionProvider>
   );
 }
 
-function SessionTerminal() {
+function SessionTerminal({ native: { NativeControls, NativeChartArea, NativeTools } }: TerminalProps) {
   useMarketData();
 
   const theme = useUIStore((s) => s.theme);

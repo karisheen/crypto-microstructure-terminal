@@ -5,12 +5,15 @@ import { quoteAt } from './quote-model.ts';
 import { comparePerp, formatPerpBp, perpContextAt, perpValues } from './integration/PerpLens.tsx';
 
 const scope = 'session:1:live:hyperliquid:info:perpetual:HYPE:v1:7';
+const clockId = 'quote-monitor-1';
 const lane = (values: Partial<QuoteLane> = {}): QuoteLane => ({
-  channel: 'context', received_wall_ns: '1700000000000000001', exchange_ns: null, age_ns: '0',
+  channel: 'context', received_wall_ns: '1700000000000000001', received_mono_ns: '9007199254740992', exchange_ns: null, age_ns: '0',
   mark: '100.5', oracle: '100', funding: '0.0001', open_interest: '123.456', day_notional_volume: '500000', ...values,
 });
-const observation = (values: Partial<QuoteLane> = {}, owner = scope) => ({ scope: owner, lane: lane(values) });
-const later = (values: Partial<QuoteLane> = {}, owner = scope) => observation({ received_wall_ns: '1700000001000000002', ...values }, owner);
+const observation = (values: Partial<QuoteLane> = {}, owner = scope) => ({ scope: owner, clockId, lane: lane(values) });
+const later = (values: Partial<QuoteLane> = {}, owner = scope) => observation({
+  received_wall_ns: '1700000001000000002', received_mono_ns: '9007200254740993', ...values,
+}, owner);
 
 test('premium is exact and each reference qualifies independently; funding is raw fraction times 10000', () => {
   assert.deepEqual(perpValues(lane({ index: '125' })), { oraclePremium: '50', indexPremium: '-1960', fundingBp: '1' });
@@ -84,18 +87,46 @@ test('repricing unchanged OI produces zero base change, not a notional positioni
   assert.equal(comparePerp(pin, current)?.oraclePremium, '10000/3');
 });
 
-test('comparison requires explicit pin, current qualification, same owner and distinct forward actual timestamps', () => {
+test('comparison requires an explicit pin, qualified current context and the same monitor, configuration and channel', () => {
   assert.equal(comparePerp(null, later()), null);
   assert.equal(comparePerp(observation(), null), null);
   assert.equal(comparePerp(observation(), observation({ mark: '999' })), null);
-  assert.equal(comparePerp(observation(), later({ received_wall_ns: '1700000000000000000' })), null);
-  for (const changed of ['session:2', 'generation:2', 'source:other', 'instrument:BTC', 'metadata:v2', 'epoch:8']) {
+  assert.equal(comparePerp(observation(), later({ received_mono_ns: '9007199254740991' })), null);
+  assert.equal(comparePerp(observation(), later({ channel: 'other-context' })), null);
+  for (const changed of ['session:2', 'generation:2', 'source:other', 'instrument:BTC', 'metadata:v2', 'epoch:8', 'stale:1000000000', 'limit:24']) {
     assert.equal(comparePerp(observation(), later({}, `${scope}:${changed}`)), null);
+  }
+  for (const missing of [undefined, '']) {
+    assert.equal(comparePerp({ ...observation(), clockId: missing }, later()), null);
+    assert.equal(comparePerp(observation(), { ...later(), clockId: missing }), null);
+    assert.equal(comparePerp({ ...observation(), clockId: missing }, { ...later(), clockId: missing }), null);
+  }
+  assert.equal(comparePerp(observation(), { ...later(), clockId: 'quote-monitor-2' }), null);
+  for (const missing of [undefined, '']) {
+    assert.equal(comparePerp(observation({ received_mono_ns: missing }), later()), null);
+    assert.equal(comparePerp(observation(), later({ received_mono_ns: missing })), null);
+    assert.equal(comparePerp(observation({ received_mono_ns: missing }), later({ received_mono_ns: missing })), null);
   }
   assert.deepEqual(comparePerp(observation(), later({ oracle: undefined, funding: undefined, open_interest: undefined })), {
     seconds: '1.000000001', openInterest: null, oraclePremium: null, indexPremium: null, fundingBp: null,
   });
+  assert.deepEqual(comparePerp(observation({ mark: undefined, funding: undefined, open_interest: undefined }), later()), {
+    seconds: '1.000000001', openInterest: null, oraclePremium: null, indexPremium: null, fundingBp: null,
+  });
   assert.equal(comparePerp(observation({ open_interest: '0' }), later({ open_interest: '0' }))?.openInterest, '0');
+  assert.equal(comparePerp(observation({ funding: '0' }), later({ funding: '0' }))?.fundingBp, '0');
+});
+
+test('wall steps and equal wall receipts do not change exact same-clock monotonic elapsed time', () => {
+  for (const wall of ['1700000061000000001', '1699999941000000001', '1700000000000000001']) {
+    const pin = observation();
+    const current = later({ received_wall_ns: wall, exchange_ns: '1' });
+    assert.equal(comparePerp(pin, current)?.seconds, '1.000000001');
+    assert.equal(comparePerp(pin, later({ received_wall_ns: wall, received_mono_ns: pin.lane.received_mono_ns })), null);
+    assert.equal(comparePerp(pin, later({ received_wall_ns: wall, received_mono_ns: '9007199254740991' })), null);
+  }
+  assert.equal(comparePerp(observation(), later({ received_mono_ns: '9007199254740993' }))?.seconds, '0.000000001');
+  assert.equal(comparePerp(observation({ received_mono_ns: '0' }), later({ received_mono_ns: '1' }))?.seconds, '0.000000001');
 });
 
 const instrument: Instrument = {
@@ -106,7 +137,7 @@ const instrument: Instrument = {
 };
 const row: QuoteRow = { instrument_id: instrument.instrument_id, metadata_version: 'v1', epoch: 7,
   state: 'current', reason: null, touch: lane({ age_ns: '4999999999' }), context: lane() };
-const monitor: QuoteMonitor = { rows: [row], limit: 48, stale_ns: '5000000000', connections: 1, subscriptions: 1,
+const monitor: QuoteMonitor = { clock_id: clockId, rows: [row], limit: 48, stale_ns: '5000000000', connections: 1, subscriptions: 1,
   attempts: 1, messages: 1, payload_bytes: 1 };
 
 test('pin and replace qualify original context and budget at action time, not the last render', () => {
@@ -133,6 +164,7 @@ test('lens consumes independently aged matched context, never stale touch or ret
   assert.equal(perpValues(aged?.context ?? null).oraclePremium, '50');
   const expired = quoteAt(row, instrument, monitor, true, 0, 5000);
   assert.deepEqual(perpValues(expired?.context ?? null), { oraclePremium: null, indexPremium: null, fundingBp: null });
+  assert.equal(comparePerp(observation(), expired?.context ? { scope, clockId, lane: expired.context } : null), null);
   const blocked = { ...row, state: 'blocked' as const };
   for (const context of [
     quoteAt(row, instrument, monitor, false, 0, 0)?.context,

@@ -40,7 +40,9 @@ function book(instrument: Instrument, base = '2'): NativeMarketBook {
     asks: [{ price: '101', quantity: '3000', base_quantity: '3', quote_notional: '303' }],
     quality: { lifecycle: 'live', integrity: 'valid', source_mode: 'replay', recorded_source_mode: 'live', reason_codes: [],
       capture_complete: true, coverage: { subscribed_depth: '10', retained_bid_levels: '1', retained_ask_levels: '1', full_depth: false } },
-    asof: trade(0).asof, revision: '1', presentation: { depth_limit: 100, bids_omitted: 0, asks_omitted: 0 },
+    asof: trade(0).asof, revision: '1', metadata_version: instrument.metadata_version,
+    segment_id: 'segment', connection_epoch: '1',
+    presentation: { depth_limit: 100, bids_omitted: 0, asks_omitted: 0 },
     eligibility: { eligible: true, reasons: [] } };
 }
 function setup(selected: Instrument = primary) {
@@ -50,6 +52,324 @@ function setup(selected: Instrument = primary) {
   bridge.configure();
   return { store, bridge };
 }
+
+test('OBI requires every selected peer and starts a new run after loss at an identical timestamp', () => {
+  const { store, bridge } = setup();
+  const peer = { ...primary, instrument_id: 'native:two:BTC-USD', venue: 'two' };
+  const instruments = [primary, peer];
+  const books = [book(primary), book(peer, '4')];
+  store.getState().setVenue('all-spot');
+  store.getState().setSelectedVenues(['one', 'two']);
+  bridge.configure();
+  bridge.accept(page([], { instruments, books }));
+  const first = store.getState().currentOBI!;
+  const { revisionKey, ...measurement } = first;
+  assert.ok(revisionKey);
+  assert.deepEqual(measurement, {
+    timestamp: 1700000000000, value: 0, bidVolume: '6', askVolume: '6',
+    midpoint: '100', radius: '1', quote: 'USD', members: 2,
+  });
+  bridge.accept(page([], { instruments, books: [book(primary, '5'), books[1]!] }));
+  assert.equal(store.getState().obiHistory.length, 2);
+  bridge.accept(page([], { instruments, books: [books[0]!] }));
+  assert.equal(store.getState().aggregatedBook?.bids[0]?.size, 2);
+  assert.equal(store.getState().currentOBI, null);
+  assert.deepEqual(store.getState().obiHistory, []);
+  assert.ok(store.getState().displayStatus.reasons.some(reason => reason.startsWith('OBI unavailable:')));
+  bridge.accept(page([], { instruments, books }));
+  assert.deepEqual(store.getState().currentOBI, first);
+  assert.deepEqual(store.getState().obiHistory, [first]);
+  assert.ok(!store.getState().displayStatus.reasons.some(reason => reason.startsWith('OBI unavailable:')));
+  bridge.accept(page([], { instruments: [primary], books: [books[0]!] }));
+  assert.equal(store.getState().currentOBI, null);
+  bridge.accept(page([], { instruments, books }));
+  assert.deepEqual(store.getState().obiHistory, [first]);
+});
+
+test('OBI does not alias quote units and a sole selected peer uses its own quote', () => {
+  const { store, bridge } = setup();
+  const peer: Instrument = { ...primary, instrument_id: 'native:two:BTC-USDT', venue: 'two',
+    quote: { ...primary.quote, asset_id: 'USDT', ticker: 'USDT' } };
+  store.getState().setVenue('all-spot');
+  store.getState().setSelectedVenues(['one', 'two']);
+  bridge.configure();
+  bridge.accept(page([], { instruments: [primary, peer], books: [book(primary), book(peer, '4')] }));
+  assert.equal(store.getState().aggregatedBook?.bids[0]?.size, 6);
+  assert.equal(store.getState().currentOBI, null);
+  assert.ok(store.getState().displayStatus.reasons.includes('OBI unavailable: selected cohort has different base or quote units'));
+  store.getState().setSelectedVenues(['two']); bridge.configure();
+  assert.equal(store.getState().currentOBI?.quote, 'USDT');
+  assert.equal(store.getState().currentOBI?.members, 1);
+  assert.equal(store.getState().currentOBI?.value, 1 / 7);
+  assert.equal(store.getState().displayStatus.primaryInstrumentId, primary.instrument_id);
+});
+
+test('OBI never substitutes a live admitted peer with missing or incompatible metadata', () => {
+  for (const patch of [
+    null,
+    { base: { ...primary.base, asset_id: 'other-btc' } },
+    { quote: { ...primary.quote, asset_id: 'BRL' } },
+    { metadata_status: 'streaming_only' as const },
+  ]) {
+    const { store, bridge } = setup();
+    const peer = { ...primary, instrument_id: 'native:two:BTC-USD', venue: 'two' };
+    bridge.reset({ sessionId: 's', generation: '1', sourceId: 'live', sourceMode: 'live',
+      primary, comparisonIds: [peer.instrument_id] });
+    store.getState().setVenue('all-spot'); bridge.configure();
+    bridge.accept(page([], { instruments: [primary, peer], books: [book(primary), book(peer)] }));
+    assert.equal(store.getState().currentOBI?.members, 2);
+    const changed = patch ? { ...peer, ...patch } : null;
+    bridge.accept(page([], { instruments: changed ? [primary, changed] : [primary],
+      books: [book(primary), book(peer)] }));
+    assert.equal(store.getState().currentOBI, null);
+    assert.deepEqual(store.getState().obiHistory, []);
+    bridge.accept(page([], { instruments: [primary, peer], books: [book(primary), book(peer)] }));
+    assert.equal(store.getState().obiHistory.length, 1);
+  }
+});
+
+test('OBI requalifies single and aggregate modes before a same-venue comparison page arrives', () => {
+  const { store, bridge } = setup();
+  const peer = { ...primary, instrument_id: 'native:one:BTC-USD:other', native_symbol: 'BTC-USD:other' };
+  const scope = { sessionId: 's', generation: '1', sourceId: 'live', sourceMode: 'live' as const, primary };
+  bridge.reset(scope);
+  bridge.accept(page([], { books: [book(primary)] }));
+  bridge.accept(page([], { books: [{ ...book(primary, '4'), revision: '2' }] }));
+  const history = store.getState().obiHistory;
+  bridge.reset({ ...scope, comparisonIds: [peer.instrument_id] });
+  assert.equal(store.getState().obiHistory, history);
+  assert.deepEqual(store.getState().selectedVenues, ['one']);
+  for (let toggle = 0; toggle < 2; toggle++) {
+    store.getState().setVenue('all-spot'); bridge.configure();
+    assert.deepEqual(store.getState().selectedVenues, ['one']);
+    assert.equal(store.getState().currentOBI, null);
+    assert.deepEqual(store.getState().obiHistory, []);
+    assert.ok(store.getState().displayStatus.reasons.includes(
+      'OBI unavailable: selected cohort metadata missing or incompatible'));
+    store.getState().setVenue('one'); bridge.configure();
+    assert.equal(store.getState().currentOBI?.value, 1 / 7);
+    assert.equal(store.getState().currentOBI?.members, 1);
+    assert.equal(store.getState().obiHistory.length, 1);
+    assert.ok(!store.getState().displayStatus.reasons.some(reason => reason.startsWith('OBI unavailable:')));
+  }
+  store.getState().setVenue('all-spot'); bridge.configure();
+  bridge.accept(page([], { instruments: [primary, peer],
+    books: [{ ...book(primary, '4'), revision: '2' }, book(peer)] }));
+  assert.equal(store.getState().currentOBI, null);
+  assert.ok(store.getState().displayStatus.reasons.includes('OBI unavailable: ambiguous selected products'));
+  store.getState().setVenue('one'); bridge.configure();
+  assert.equal(store.getState().currentOBI?.value, 1 / 7);
+});
+
+test('OBI retains same-millisecond native revisions with unchanged common-band values', () => {
+  const { store, bridge } = setup();
+  const initial = book(primary, '3');
+  const second: NativeMarketBook = { ...book(primary, '9'), revision: '2',
+    asof: { ...initial.asof, ingest_ordinal: '2', receive_mono_ns: '1000100', receive_wall_ns: '1700000000000000100' } };
+  second.bids.push({ price: '98', quantity: '1', base_quantity: '1', quote_notional: '98' });
+  second.quality = { ...second.quality, coverage: { ...second.quality.coverage, retained_bid_levels: '2' } };
+  const third: NativeMarketBook = { ...second, revision: '3',
+    asof: { ...second.asof, ingest_ordinal: '3', receive_mono_ns: '1000200', receive_wall_ns: '1700000000000000200' },
+    bids: [second.bids[0]!, { price: '98', quantity: '2', base_quantity: '2', quote_notional: '196' }] };
+  for (const native of [initial, second, third]) bridge.accept(page([], { books: [native] }));
+  const history = store.getState().obiHistory;
+  assert.deepEqual(history.map(snapshot => snapshot.value), [0, 0.5, 0.5]);
+  assert.deepEqual(history.map(snapshot => snapshot.timestamp), [1700000000000, 1700000000000, 1700000000000]);
+  assert.equal(history[1]!.bidVolume, '9');
+  assert.equal(history[2]!.bidVolume, '9');
+  assert.equal(history[2]!.askVolume, '3');
+  assert.equal(history[2]!.radius, '1');
+  assert.notEqual(history[1]!.revisionKey, history[2]!.revisionKey);
+  bridge.accept(page([], { books: [third] }));
+  bridge.accept(page([trade(1)], { books: [third] }));
+  bridge.accept(page([], { cursor: trade(1).cursor, highwater: '9007199254740994',
+    now: { clock_id: 'clock', mono_ns: '2000000', wall_ns: '1700000001000000000' },
+    display_frontier_ns: '1700000001000000000',
+    books: [{ ...third, quality: { ...third.quality, reason_codes: ['transport_heartbeat'] } }] }));
+  assert.equal(store.getState().obiHistory, history);
+  assert.equal(store.getState().currentOBI, history[2]);
+});
+
+test('OBI records lagging peer revisions and exact receipts independently of member order', () => {
+  const { store, bridge } = setup();
+  const peer = { ...primary, instrument_id: 'native:two:BTC-USD', venue: 'two' };
+  const scope = { sessionId: 's', generation: '1', sourceId: 'live', sourceMode: 'live' as const, primary };
+  bridge.reset({ ...scope, comparisonIds: [peer.instrument_id] });
+  store.getState().setVenue('all-spot'); store.getState().setSelectedVenues(['one', 'two']); bridge.configure();
+  const leading = { ...book(primary, '3'), asof: { ...book(primary).asof,
+    receive_mono_ns: '10000000', receive_wall_ns: '1700000000010000000' } };
+  const lagging = book(peer, '3');
+  const observed = page([], { instruments: [primary, peer], books: [leading, lagging] });
+  bridge.accept(observed);
+  const revised = { ...lagging, revision: '2' };
+  bridge.accept({ ...observed, books: [leading, revised] });
+  const received = { ...revised, asof: { ...revised.asof,
+    ingest_ordinal: '2', receive_mono_ns: '2000000', receive_wall_ns: '1700000000002000000' } };
+  bridge.accept({ ...observed, books: [leading, received] });
+  const history = store.getState().obiHistory;
+  assert.deepEqual(history.map(snapshot => snapshot.value), [0, 0, 0]);
+  assert.deepEqual(history.map(snapshot => snapshot.timestamp), [1700000000010, 1700000000010, 1700000000010]);
+  assert.equal(new Set(history.map(snapshot => snapshot.revisionKey)).size, 3);
+  bridge.accept({ ...observed, instruments: [peer, primary], books: [received, leading] });
+  store.getState().setSelectedVenues(['two', 'one']); bridge.configure();
+  bridge.accept({ ...observed, books: [leading, received] });
+  assert.equal(store.getState().obiHistory, history);
+  assert.equal(store.getState().currentOBI, history[2]);
+});
+
+test('OBI keeps exact canonical native band quantities beyond numeric precision', () => {
+  const { store, bridge } = setup();
+  const exact = '9007199254740993.000000000000000001';
+  const native = book(primary, exact);
+  native.asks[0]!.base_quantity = exact;
+  bridge.accept(page([], { books: [native] }));
+  assert.equal(store.getState().currentOBI?.bidVolume, exact);
+  assert.equal(store.getState().currentOBI?.askVolume, exact);
+  assert.equal(store.getState().currentOBI?.value, 0);
+});
+
+test('wall-clock regression preserves OBI continuity while native highwater rewind restarts it', () => {
+  const { store, bridge } = setup();
+  const initial = book(primary, '3');
+  bridge.accept(page([], { highwater: '10', books: [initial] }));
+  const later = { ...book(primary, '9'), revision: '2',
+    asof: { ...initial.asof, ingest_ordinal: '2', receive_mono_ns: '2000000', receive_wall_ns: '1699999999000000000' } };
+  const observed = page([], { highwater: '11', books: [later] });
+  bridge.accept(observed);
+  assert.deepEqual(store.getState().obiHistory.map(snapshot => snapshot.value), [0, 0.5]);
+  assert.ok(store.getState().obiHistory[1]!.timestamp < store.getState().obiHistory[0]!.timestamp);
+  const current = store.getState().currentOBI;
+  const rewound = { ...observed, highwater: '10', gap: true };
+  bridge.accept(rewound);
+  assert.deepEqual(store.getState().obiHistory, [current]);
+  const restarted = store.getState().obiHistory;
+  bridge.accept(rewound);
+  assert.equal(store.getState().obiHistory, restarted);
+  bridge.reset({ sessionId: 's', generation: '2', sourceId: 'replay', sourceMode: 'replay', primary });
+  assert.equal(store.getState().currentOBI, null);
+  assert.deepEqual(store.getState().obiHistory, []);
+  assert.equal(bridge.accept(observed), false);
+  bridge.accept({ ...observed, generation: '2' });
+  assert.deepEqual(store.getState().obiHistory.map(snapshot => snapshot.value), [0.5]);
+});
+
+test('OBI requires matched verified metadata and clears prior runs on metadata replacement', () => {
+  const { store, bridge } = setup();
+  bridge.accept(page([], { books: [book(primary)] }));
+  bridge.accept(page([], { books: [book(primary, '4')] }));
+  const revised = { ...primary, metadata_version: '2' };
+  bridge.reset({ sessionId: 's', generation: '1', sourceId: 'replay', primary: revised });
+  assert.equal(store.getState().currentOBI, null);
+  bridge.accept(page([], { instruments: [revised], books: [book(primary, '4')] }));
+  assert.equal(store.getState().currentOBI, null);
+  assert.ok(store.getState().displayStatus.reasons.includes('OBI unavailable: book metadata does not match selected instrument'));
+  bridge.accept(page([], { instruments: [revised], books: [book(revised, '4')] }));
+  assert.equal(store.getState().obiHistory.length, 1);
+  assert.equal(store.getState().currentOBI?.value, 1 / 7);
+  const unknown = book(revised);
+  delete unknown.metadata_version;
+  bridge.accept(page([], { instruments: [revised], books: [unknown] }));
+  assert.equal(store.getState().currentOBI, null);
+  const unverified = { ...revised, metadata_status: 'streaming_only' as const };
+  bridge.reset({ sessionId: 's', generation: '1', sourceId: 'replay', primary: unverified });
+  bridge.accept(page([], { instruments: [unverified], books: [book(unverified)] }));
+  assert.equal(store.getState().currentOBI, null);
+});
+
+test('OBI invalidates epoch and source-clock continuity without relying on wall timestamp changes', () => {
+  for (const field of ['segment_id', 'connection_epoch'] as const) {
+    const { store, bridge } = setup();
+    bridge.accept(page([], { books: [book(primary)] }));
+    bridge.accept(page([], { books: [book(primary, '4')] }));
+    bridge.accept(page([], { books: [{ ...book(primary, '4'), [field]: 'next' }] }));
+    assert.equal(store.getState().obiHistory.length, 1);
+    assert.equal(store.getState().currentOBI?.value, 1 / 7);
+  }
+  const { store, bridge } = setup();
+  bridge.accept(page([], { books: [book(primary)] }));
+  bridge.accept(page([], { books: [book(primary, '4')] }));
+  bridge.accept(page([], { source_identity: 'other-source', books: [book(primary, '4')] }));
+  assert.equal(store.getState().obiHistory.length, 1);
+  const nextClock = { ...page([]).now!, clock_id: 'next-clock' };
+  bridge.accept(page([], { source_identity: 'other-source', now: nextClock, books: [book(primary, '4')] }));
+  assert.equal(store.getState().currentOBI, null);
+  const nextBook = { ...book(primary, '4'), asof: { ...book(primary).asof, clock_id: 'next-clock' } };
+  bridge.accept(page([], { source_identity: 'other-source', now: nextClock, books: [nextBook] }));
+  assert.equal(store.getState().obiHistory.length, 1);
+  bridge.accept(page([], { source_identity: 'other-source', now: null, books: [nextBook] }));
+  assert.equal(store.getState().currentOBI, null);
+});
+
+test('OBI distinguishes forward trade gaps and pagination from a same-generation backwards gap', () => {
+  const { store, bridge } = setup();
+  bridge.accept(page([trade(1)], { books: [book(primary)] }));
+  bridge.accept(page([trade(2)], { books: [book(primary, '4')] }));
+  const current = store.getState().currentOBI, history = store.getState().obiHistory;
+  bridge.accept(page([], { cursor: trade(3).cursor, has_more: true, books: [book(primary, '4')] }));
+  bridge.accept(page([trade(4)], { gap: true, books: [book(primary, '4')],
+    retention: { floor: trade(3).cursor, stream_floors: {} } }));
+  assert.equal(store.getState().currentOBI, current);
+  assert.equal(store.getState().obiHistory, history);
+  store.getState().setTimeframe('1m'); bridge.configure();
+  store.getState().setValueAreaPct(0.9); bridge.configure();
+  assert.equal(store.getState().currentOBI, current);
+  assert.equal(store.getState().obiHistory, history);
+  const rewound = page([trade(1)], { gap: true, books: [book(primary, '4')] });
+  bridge.accept(rewound);
+  assert.deepEqual(store.getState().obiHistory, [current]);
+  assert.notEqual(store.getState().obiHistory, history);
+  const restarted = store.getState().obiHistory;
+  bridge.accept(rewound);
+  assert.equal(store.getState().obiHistory, restarted);
+});
+
+test('backwards native book receipt clears OBI history even when wall time and values are equal', () => {
+  const { store, bridge } = setup();
+  bridge.accept(page([], { books: [book(primary)] }));
+  bridge.accept(page([], { books: [book(primary, '4')] }));
+  const earlier = { ...book(primary, '4'), asof: { ...book(primary).asof, receive_mono_ns: '999999' } };
+  bridge.accept(page([], { books: [earlier] }));
+  assert.equal(store.getState().obiHistory.length, 1);
+  assert.equal(store.getState().currentOBI?.value, 1 / 7);
+});
+
+test('failed native observations remove current depth until a newly accepted snapshot recovers', () => {
+  const { store, bridge } = setup();
+  const observed = page([trade(0)], { books: [book(primary)] });
+  bridge.accept(observed);
+  const current = store.getState().currentOBI;
+  bridge.fail('Native observation failed');
+  assert.equal(store.getState().currentOBI, null);
+  assert.equal(store.getState().orderBook, null);
+  assert.equal(store.getState().aggregatedBook, null);
+  assert.deepEqual(store.getState().obiHistory, []);
+  assert.ok(Object.values(store.getState().connections).every(connection => connection.status !== 'live'));
+  store.getState().setTimeframe('1m'); bridge.configure();
+  assert.equal(store.getState().currentOBI, null);
+  assert.ok(store.getState().displayStatus.reasons.includes('Native observation failed'));
+  bridge.accept({ ...observed, trades: [] });
+  assert.deepEqual(store.getState().obiHistory, [current]);
+  assert.ok(!store.getState().displayStatus.reasons.some(reason => reason.includes('failed')));
+});
+
+test('OBI reasons recover with valued eligible depth and retained snapshots remain bounded', () => {
+  const { store, bridge } = setup();
+  const invalid = book(primary); invalid.bids[0]!.base_quantity = null;
+  bridge.accept(page([], { books: [invalid] }));
+  assert.equal(store.getState().currentOBI, null);
+  assert.ok(store.getState().displayStatus.reasons.includes('Native base depth quantity unavailable'));
+  for (let index = 0; index < 602; index++) {
+    bridge.accept(page([], { books: [{ ...book(primary, String(index + 1)), revision: String(index + 1) }] }));
+  }
+  assert.equal(store.getState().obiHistory.length, 600);
+  assert.equal(store.getState().obiHistory[0]?.bidVolume, '3');
+  assert.equal(store.getState().currentOBI?.bidVolume, '602');
+  assert.ok(!store.getState().displayStatus.reasons.includes('Native base depth quantity unavailable'));
+  const zero = book(primary, '0'); zero.asks[0]!.base_quantity = '0';
+  bridge.accept(page([], { books: [zero] }));
+  assert.equal(store.getState().currentOBI, null);
+  assert.deepEqual(store.getState().obiHistory, []);
+});
 
 test('cursor drain preserves burst trades across partial delivery pages and deduplicates retries', async () => {
   const { store, bridge } = setup();
@@ -195,8 +515,12 @@ test('ineligible and unvalued books are unavailable and disappeared cohort books
   const stale = book(primary); stale.eligibility = { eligible: false, reasons: ['stale'] };
   bridge.accept(page([], { books: [stale] }));
   assert.equal(store.getState().aggregatedBook, null);
+  assert.equal(store.getState().currentOBI, null);
+  assert.deepEqual(store.getState().obiHistory, []);
   assert.ok(store.getState().displayStatus.reasons.includes('stale'));
   bridge.accept(initial);
+  assert.equal(store.getState().currentOBI?.value, -0.2);
+  assert.ok(!store.getState().displayStatus.reasons.includes('stale'));
   bridge.accept(page([]));
   assert.equal(store.getState().orderBook, null);
   assert.equal(store.getState().aggregatedBook, null);

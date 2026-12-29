@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { EventObservation } from './integration/EventObservation.tsx';
 import type { Frame, Instrument } from './api.ts';
 import { defaultEventWindow, describeEvent, EVENT_MEMORY_BUDGET, EventHistoryQuery, eventHistoryPath, eventScope, eventUnits, parseEventWindow, sampleIsAdmitted } from './integration/event-history.ts';
-import type { EventEnvelope, EventHistoryResponse, EventScope, EventSingleton, EventTransport, NativeAdmissionScope } from './integration/event-history.ts';
+import type { EventEnvelope, EventHistoryResponse, EventRow, EventScope, EventSingleton, EventTransport, NativeAdmissionScope } from './integration/event-history.ts';
 
 const scope: EventScope = { sessionId: 'terminal-session', generation: '4', sourceId: 'recording', sourceIdentity: 'native-source',
   clockId: 'source-clock', clockRevision: 2, highwater: '592', frontier: '592', instrumentId: 'venue:spot:BTC-USD', mode: 'replay' };
@@ -361,6 +364,178 @@ test('all six native payloads are schema-aware, exact and do not borrow mismatch
   assert.equal(trade.exchange_event_wall_ns, null, 'missing exchange clock never becomes receive time');
 });
 
+function observation(event: EventEnvelope, presentation: 'row' | 'selected' | 'pinned', singletonComplete = true, instrument?: Instrument) {
+  const row: EventRow = { delivery: '592', nativePosition: 0, envelope: event,
+    request: { session_id: scope.sessionId, generation: scope.generation, start_delivery: '592', end_delivery: '592', limit: 100 },
+    responseCursor: '592', responseTruncated: !singletonComplete, singletonComplete };
+  return renderToStaticMarkup(createElement(EventObservation, { row, scope, presentation, instrument, description: describeEvent(event, instrument) },
+    createElement('button', { type: 'button' }, presentation === 'pinned' ? 'Stage bookmarked delivery 592' : 'Stage delivery for seek')));
+}
+
+test('native rejection warns consistently in rows, selected and pinned evidence before staging; acknowledgements do not', () => {
+  const rejection = envelope('77', '0', { kind: 'rejection', reason_code: 'sequence_gap', detail: 'native sequence 77 rejected' });
+  assert.equal(describeEvent(rejection).kind, 'Control');
+  assert.equal(describeEvent(rejection).boundary, true);
+  assert.match(describeEvent(rejection).summary, /Native rejection/);
+  for (const presentation of ['row', 'selected', 'pinned'] as const) {
+    const rejected = observation(rejection, presentation);
+    assert.match(rejected, /Native rejection/);
+    assert.match(rejected, /Native boundary evidence/);
+    assert.doesNotMatch(rejected, /HTTP 409|Current observations are unavailable|Wait for/);
+    if (presentation !== 'row') {
+      const boundary = rejected.indexOf('Native boundary evidence');
+      const guidance = rejected.indexOf('Stage fills Seek delivery only');
+      const action = rejected.indexOf('<button');
+      assert.ok(boundary >= 0);
+      assert.ok(guidance >= 0, 'action group retains its accessible staging description');
+      assert.ok(action >= 0);
+      assert.ok(boundary < action);
+      assert.ok(guidance < action, 'accessible description precedes the supplied action; visible docket guidance is covered in e2e');
+      assert.match(rejected, /Exact recorded reason<\/dt><dd>sequence_gap/);
+      assert.match(rejected, /native sequence 77 rejected/);
+      assert.match(rejected, /Read completion is not market completeness/);
+    }
+    for (const reason of ['none', 'duplicate_trade', 'unaccepted_trade_sequence']) {
+      const ack = envelope('78', '0', { kind: 'ack', reason_code: reason, detail: 'native acknowledgement' });
+      assert.equal(describeEvent(ack).boundary, false);
+      const acknowledged = observation(ack, presentation);
+      assert.match(acknowledged, /Recorded acknowledgement/);
+      assert.match(acknowledged, /not a trade or quote/);
+      assert.doesNotMatch(acknowledged, /Native boundary evidence|Native rejection|HTTP 409/);
+      if (reason !== 'none') assert.match(acknowledged, /exclusion; this acknowledgement is not an execution/);
+    }
+  }
+});
+
+test('receive UTC and same-event publication elapsed retain nanoseconds beyond Number precision', () => {
+  const event = { ...envelope('1', '0'), publish_mono_ns: '9007199254740993002' };
+  for (const presentation of ['selected', 'pinned'] as const) {
+    const html = observation(event, presentation);
+    assert.match(html, /2023-11-14 22:13:20\.000000001 UTC/);
+    assert.equal(html.match(/<time\b[^>]*\sdatetime="([^"]*)"/i)?.[1], '2023-11-14T22:13:20.000000001Z');
+    assert.match(html, /wall provenance only/);
+    assert.match(html, /0\.000000001s \(1 ns\)/);
+    assert.match(html, /stamped before the consumer callback/);
+    assert.match(html, /not display or decision latency/);
+    assert.match(html, /9007199254740993001/);
+    assert.match(html, /9007199254740993002/);
+    assert.ok(html.indexOf('source-session') > html.indexOf('<details>'), 'machine provenance remains in closed disclosure DOM');
+    assert.match(observation({ ...event, receive_wall_ns: '1800000000000000001' }, presentation), /0\.000000001s \(1 ns\)/);
+    assert.match(observation({ ...event, clock_id: 'older-native-clock' }, presentation), /0\.000000001s \(1 ns\)/,
+      'same-event stamps do not borrow the admission clock');
+    assert.match(observation({ ...event, publish_mono_ns: event.receive_mono_ns }, presentation), /0\.000000000s \(0 ns\)/);
+    assert.match(observation({ ...event, publish_mono_ns: '9007199258841993002' }, presentation), /4\.101000001s \(4101000001 ns\)/);
+  }
+});
+
+test('absent or incompatible publication evidence stays unavailable, never wall-derived or a measured zero', () => {
+  const event = envelope('1', '0');
+  for (const presentation of ['selected', 'pinned'] as const) {
+    for (const stamp of [undefined, null]) {
+      const html = observation({ ...event, publish_mono_ns: stamp }, presentation);
+      assert.match(html, /Unavailable · publication stamp missing/);
+      assert.doesNotMatch(html, /0\.000000000s/);
+    }
+    assert.match(observation({ ...event, publish_mono_ns: '9007199254740993000' }, presentation), /publication stamp precedes receipt/);
+    assert.match(observation({ ...event, clock_id: '', publish_mono_ns: '9007199254740993002' }, presentation), /monotonic clock evidence missing/);
+  }
+});
+
+test('historical gaps and controls never report current-session recovery instructions and preserve exact reasons', () => {
+  for (const presentation of ['row', 'selected', 'pinned'] as const) {
+    for (const reason of ['sequence_gap', 'transport_lost', 'synthetic_network_gap', 'source_reset', 'service_unavailable', 'unrecognized_native_reason']) {
+      for (const payload of [
+        { reason_code: reason, continuity_lost: true, capture_lost: false, affected_streams: ['stream'] },
+        { kind: 'disconnect', reason_code: reason, detail: 'recorded disconnect detail' },
+      ]) {
+        const html = observation(envelope('16', '0', payload), presentation, false);
+        assert.doesNotMatch(html, /Current observations are unavailable|Wait for|Waiting for|Choose a|reconnect|current data is not confirmed/);
+        assert.match(html, /Native boundary evidence/);
+        assert.match(html, /Partial singleton; missing events unknown/);
+        if (reason === 'synthetic_network_gap') assert.match(html, /A synthetic network gap was recorded at this boundary/);
+        if (presentation !== 'row') {
+          assert.match(html, new RegExp(`Exact recorded reason</dt><dd>${reason}`));
+          assert.match(html, /stream/);
+          assert.match(html, /source-session/);
+        }
+      }
+    }
+  }
+});
+
+test('readable event units keep exact quantities and never borrow another metadata version', () => {
+  const instrument = { instrument_id: scope.instrumentId, metadata_version: 'm1',
+    quote: { asset_id: 'asset:USD', ticker: 'USD' }, quantity_unit: 'base',
+    base: { asset_id: 'asset:BTC', ticker: 'BTC' }, settlement: null } as Instrument;
+  const event = envelope('1', '0');
+  for (const presentation of ['row', 'selected', 'pinned'] as const) {
+    const html = observation(event, presentation, true, instrument);
+    assert.match(html, /0\.000000000000000003 BTC @ 100\.000000000000000001 USD/);
+    if (presentation !== 'row') {
+      assert.match(html, /Price \/ quantity units<\/dt><dd>USD \/ base · BTC<\/dd>/);
+      assert.doesNotMatch(html, /conflicts with event/);
+    }
+    const mismatch = observation(event, presentation, true, { ...instrument, metadata_version: 'm2' });
+    assert.match(mismatch, /base \(asset unavailable for this metadata version\)/);
+    assert.doesNotMatch(mismatch, /asset:BTC|asset:USD| BTC @| USD/);
+  }
+});
+
+test('selected and bookmarked trade facts retain recorded units separately from conflicting or inverse metadata', () => {
+  const base = { instrument_id: scope.instrumentId, metadata_version: 'm1',
+    quote: { asset_id: 'asset:USD', ticker: 'USD' }, quantity_unit: 'base',
+    base: { asset_id: 'asset:BTC', ticker: 'BTC' }, settlement: null } as Instrument;
+  const inverse = { ...base, quantity_unit: 'contracts', inverse: true, contract_multiplier: '10',
+    contract_value_currency: 'asset:USD', settlement: base.base };
+  const event = envelope('1', '0');
+  const contracts = { ...event, payload: { ...event.payload, quantity_unit: 'contracts' } };
+  for (const presentation of ['selected', 'pinned'] as const) {
+    const conflict = observation(contracts, presentation, true, base);
+    assert.match(conflict, /0\.000000000000000003 contracts @ 100\.000000000000000001 USD/);
+    assert.match(conflict, /Price \/ quantity units<\/dt><dd>USD \/ contracts<\/dd>/);
+    assert.match(conflict, /Instrument quantity metadata \(conflicts with event\)<\/dt><dd>base · BTC<\/dd>/);
+    assert.match(conflict, /Price \/ quantity \/ settlement units<\/dt><dd>asset:USD \/ contracts \/ None declared<\/dd>/);
+    const matching = observation(contracts, presentation, true, inverse);
+    assert.match(matching, /Price \/ quantity units<\/dt><dd>USD \/ contracts<\/dd>/);
+    assert.doesNotMatch(matching, /contracts · BTC|contracts · USD|contracts; base asset|conflicts with event/);
+    assert.equal(eventUnits(contracts, inverse).quantity, 'contracts');
+    const reverse = observation(event, presentation, true, inverse);
+    assert.match(reverse, /Price \/ quantity units<\/dt><dd>USD \/ base<\/dd>/);
+    assert.match(reverse, /Instrument quantity metadata \(conflicts with event\)<\/dt><dd>contracts<\/dd>/);
+    assert.doesNotMatch(reverse, /base · BTC|base; base asset/);
+    for (const metadata of [undefined, { ...base, metadata_version: 'm2' }, { ...base, instrument_id: 'other-instrument' }]) {
+      const unknown = observation(contracts, presentation, true, metadata);
+      assert.match(unknown, /Price \/ quantity units<\/dt><dd>price unit unavailable \/ contracts<\/dd>/);
+      assert.doesNotMatch(unknown, /BTC|USD|conflicts with event/);
+    }
+    const missing = observation({ ...event, payload: { ...event.payload, quantity_unit: null } }, presentation, true, base);
+    assert.match(missing, /Price \/ quantity units<\/dt><dd>USD \/ quantity unit unavailable<\/dd>/);
+    assert.match(missing, /Instrument quantity metadata \(conflicts with event\)/);
+  }
+});
+
+test('selected and bookmarked reference facts use recorded currency, not conflicting instrument quote metadata', () => {
+  const instrument = { instrument_id: scope.instrumentId, metadata_version: 'm1',
+    quote: { asset_id: 'asset:USD', ticker: 'USD' }, quantity_unit: 'contracts',
+    base: { asset_id: 'asset:BTC', ticker: 'BTC' }, settlement: null } as Instrument;
+  const event = envelope('1', '0', { kind: 'mark', price: '100.000000000000000001', currency: 'asset:EUR', interval_ns: null });
+  for (const presentation of ['selected', 'pinned'] as const) {
+    const conflict = observation(event, presentation, true, instrument);
+    assert.match(conflict, /mark · 100\.000000000000000001 asset:EUR/);
+    assert.match(conflict, /Price \/ quantity units<\/dt><dd>asset:EUR \/ contracts<\/dd>/);
+    assert.match(conflict, /Instrument price metadata \(conflicts with event\)<\/dt><dd>asset:USD<\/dd>/);
+    assert.equal(eventUnits(event, instrument).price, 'asset:EUR');
+    const matching = observation({ ...event, payload: { ...event.payload, currency: 'asset:USD' } }, presentation, true, instrument);
+    assert.match(matching, /Price \/ quantity units<\/dt><dd>asset:USD \/ contracts<\/dd>/);
+    assert.doesNotMatch(matching, /conflicts with event/);
+    const unknown = observation(event, presentation, true, { ...instrument, metadata_version: 'm2' });
+    assert.match(unknown, /Price \/ quantity units<\/dt><dd>asset:EUR \/ quantity unit unavailable<\/dd>/);
+    assert.doesNotMatch(unknown, /asset:USD|BTC|conflicts with event/);
+    const missing = observation({ ...event, payload: { ...event.payload, currency: null } }, presentation, true, instrument);
+    assert.match(missing, /Price \/ quantity units<\/dt><dd>unavailable \/ contracts<\/dd>/);
+  }
+});
+
 test('settlement renders its exact native identity alongside a distinct ticker without changing quote or base units', () => {
   const instrument = { instrument_id: scope.instrumentId, metadata_version: 'm1',
     quote: { asset_id: 'native:quote:USD', ticker: 'USD', native_token_id: null },
@@ -393,7 +568,7 @@ test('unknown or mismatched metadata cannot supply a native settlement identity 
     { ...instrument, metadata_version: 'm2', settlement: null }]) {
     assert.deepEqual(eventUnits(trade, metadata), {
       price: 'price unit unavailable for this metadata version',
-      quantity: 'quantity unit unavailable for this metadata version', settlement: 'unavailable',
+      quantity: 'base', settlement: 'unavailable',
     });
   }
 });

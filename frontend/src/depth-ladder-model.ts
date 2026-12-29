@@ -53,6 +53,23 @@ export function compareDepth(left: string, right: string): number {
   return a === b ? 0 : a > b ? 1 : -1;
 }
 
+/** Prequalified base totals only; callers retain their evidence eligibility gate. */
+export function formatDepthImbalance(bid: string | null, ask: string | null): string {
+  if (bid === null || ask === null) return 'Unavailable';
+  const [bids, asks] = aligned(bid, ask);
+  const total = bids + asks;
+  if (total <= 0n) return 'Unavailable';
+  const difference = bids - asks;
+  if (difference === 0n) return '0.0000%';
+  const sign = difference > 0n ? '+' : '-';
+  // One unit is 0.0001 percent. Test the exact boundary before rounding half-up.
+  const scaled = (difference < 0n ? -difference : difference) * 1_000_000n;
+  if (scaled < total) return `${sign}<0.0001%`;
+  const rounded = (2n * scaled + total) / (2n * total);
+  const approximate = bids > 0n && asks > 0n && rounded === 1_000_000n ? '≈' : '';
+  return `${sign}${approximate}${rounded / 10_000n}.${String(rounded % 10_000n).padStart(4, '0')}%`;
+}
+
 export function depthFraction(value: string, denominator: string): number | null {
   try {
     const [amount, maximum] = aligned(value, denominator);
