@@ -1,4 +1,4 @@
-.flow-lab .lab-depth { display: grid; grid-template-columns: minmax(0, 1fr) clamp(250px, 23%, 320px); grid-template-rows: auto auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; height: 100%; overflow: hidden; background: var(--bg-panel); color: var(--text-primary); font-size: 11px; }
+.flow-lab .lab-depth { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 28%, 360px); grid-template-rows: auto auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; height: 100%; overflow: hidden; background: var(--bg-panel); color: var(--text-primary); font-size: 11px; }
 .flow-lab .lab-depth__toolbar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 7px 10px; border-bottom: 1px solid var(--border); }
 .flow-lab .lab-depth__toolbar > div:first-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; margin-right: auto; }
 .flow-lab .lab-depth__toolbar strong { font: 650 11px var(--font-mono); letter-spacing: .08em; }
@@ -12,6 +12,10 @@
 .flow-lab .lab-depth__coverage { grid-column: 1 / -1; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 3px 12px; padding: 5px 10px; border-bottom: 1px solid var(--border); font-size: 10px; }
 .flow-lab .lab-depth__plot { grid-column: 1; grid-row: 3; min-width: 0; min-height: 0; overflow: auto; scrollbar-width: thin; }
 .flow-lab .lab-depth__plot svg { display: block; max-width: none; }
+.flow-lab .lab-depth__surface { display: grid; }
+.flow-lab .lab-depth__surface > svg { grid-area: 1 / 1; }
+.flow-lab .lab-depth__price-axis { position: sticky; left: 0; z-index: 1; align-self: start; background: var(--bg-panel); }
+.flow-lab .lab-depth__price-axis--scrolling { position: static; }
 .flow-lab .lab-depth__plot text { fill: var(--text-secondary); font: 10px var(--font-mono); font-variant-numeric: tabular-nums; }
 .flow-lab .lab-depth__plot .lab-depth__axis-title { font-size: 9px; }
 .flow-lab .lab-depth__grid { stroke: var(--border); stroke-width: .6; stroke-dasharray: 2 5; }
@@ -38,13 +42,14 @@
 .flow-lab .lab-depth__controls button:disabled { opacity: .4; cursor: default; }
 .flow-lab .lab-depth :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .flow-lab .lab-depth__inspection { grid-column: 2; grid-row: 3; min-width: 0; min-height: 0; overflow: auto; scrollbar-width: thin; border-left: 1px solid var(--border); padding: 6px 10px; font: 10px/1.5 var(--font-mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.flow-lab .lab-depth__totals { display: flex; flex-wrap: wrap; gap: 3px 18px; border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-bottom: 4px; }
-.flow-lab .lab-depth__totals > span:last-child { color: var(--text-secondary); }
+.flow-lab .lab-depth__totals { display: flex; flex-wrap: wrap; gap: 2px 18px; border-top: 1px solid var(--border); padding-top: 4px; margin-top: 4px; }
+.flow-lab .lab-depth__totals > span { flex-basis: 100%; }
+.flow-lab .lab-depth__warning { color: var(--warn); }
 .flow-lab .lab-depth__totals b { font-weight: 600; }
-.flow-lab .lab-depth__evidence { display: flex; flex-wrap: wrap; gap: 3px 16px; }
-.flow-lab .lab-depth__evidence > span:last-child { flex-basis: 100%; color: var(--text-secondary); }
+.flow-lab .lab-depth__evidence { display: flex; flex-direction: column; gap: 2px; }
 .flow-lab .lab-depth__technical { margin-top: 5px; color: var(--text-secondary); }
 .flow-lab .lab-depth__technical summary { cursor: pointer; color: var(--text-primary); }
+.flow-lab .lab-depth__technical > div { margin-top: 4px; }
 .flow-lab .lab-depth__reference { border-top: 1px solid var(--border); padding-block: 5px; }
 .flow-lab .lab-depth__reference dl { margin: 4px 0; }
 .flow-lab .lab-depth__reference dl > div { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -54,14 +59,19 @@
 .flow-lab .lab-depth__diagnostic strong { color: var(--warn); }
 .flow-lab .lab-depth__diagnostic > span:last-child { flex-basis: 100%; }
 .flow-lab .lab-depth__empty { grid-column: 1; grid-row: 3; display: grid; place-items: center; min-height: 0; overflow: auto; padding: 20px; color: var(--text-secondary); }
+.flow-lab .lab-depth--stacked { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(180px, 1fr) auto minmax(180px, .8fr); overflow: auto; }
+.flow-lab .lab-depth--stacked .lab-depth__plot { overscroll-behavior: contain auto; }
+.flow-lab .lab-depth--stacked .lab-depth__inspection { grid-column: 1; grid-row: 5; border-left: 0; border-top: 1px solid var(--border); }
 @container flow-lab (max-width: 780px) {
+  .flow-lab .lab-depth { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(180px, 1fr) auto minmax(180px, .8fr); overflow: auto; }
   .flow-lab .lab-depth__plot { overscroll-behavior: contain auto; }
+  .flow-lab .lab-depth__inspection { grid-column: 1; grid-row: 5; border-left: 0; border-top: 1px solid var(--border); }
 }
 @media (max-width: 1100px) {
   .flow-lab .lab-depth__toolbar { gap: 5px 10px; }
   .flow-lab .lab-depth__controls select { max-width: 175px; }
 }
 @media (max-width: 800px) {
-  .flow-lab .lab-depth { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(120px, 1fr) auto minmax(0, 110px); overflow: auto; }
+  .flow-lab .lab-depth { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(180px, 1fr) auto minmax(180px, .8fr); overflow: auto; }
   .flow-lab .lab-depth__inspection { grid-column: 1; grid-row: 5; border-left: 0; border-top: 1px solid var(--border); }
 }

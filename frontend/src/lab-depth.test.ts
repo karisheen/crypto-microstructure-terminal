@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DepthMap } from './lab/DepthMap.tsx';
-import { depthGeometry, depthMapModel, depthPriceLabel, depthPricePosition, depthRebound, depthScope, depthSelectionBin, moveDepthSelection, priorDepthSample } from './lab/depth-model.ts';
+import { depthColumnWindow, depthGeometry, depthMapModel, depthPriceLabel, depthPricePosition, depthRebound, depthScope, depthSelectionBin, depthStackInspection, moveDepthSelection, priorDepthSample } from './lab/depth-model.ts';
 import type { Bin, Depth, Series } from './lab/model';
 
 const second = 1_000_000_000n;
@@ -16,10 +16,53 @@ function series(books: readonly Depth[], overrides: Partial<Series> = {}): Serie
 }
 function bin(start: number, end: number, segment: string | null = 'BTC:base:v1'): Bin {
   return { start: BigInt(start) * second, end: BigInt(end) * second, closed: true, prints: [], buy: '0', sell: '0', unknown: '0', volume: '0', delta: '0', cvd: null,
+    cvdStart: null, cvdReason: 'empty_bin', finalTime: null, finalVwap: null, finalVolume: null, nextFromFinal: null,
     vwap: null, multiple: null, response: null, after: null, burst: false, stalled: false, fading: false, segment };
 }
 
 const observed = [book(1, '10'), book(11, '4'), book(21, '8'), book(31, '7')];
+
+test('column windows include partial edges and one overscan column without changing the scroll extent', () => {
+  const window = (scrollLeft: number, width = 454) => depthColumnWindow(48, 94, 120, { scrollLeft, width });
+  assert.deepEqual(window(0), { start: 0, end: 4 });
+  assert.deepEqual(window(0.25), { start: 0, end: 5 });
+  assert.deepEqual(window(120), { start: 0, end: 5 });
+  assert.deepEqual(window(240), { start: 1, end: 6 });
+  assert.deepEqual(window(5399), { start: 43, end: 48 });
+  assert.deepEqual(window(1e6), { start: 44, end: 48 });
+  assert.deepEqual(window(-100), window(0));
+  assert.deepEqual(window(240, 694), { start: 1, end: 8 });
+  assert.deepEqual(window(240, 94), { start: 0, end: 0 });
+  assert.deepEqual(depthColumnWindow(0, 94, 120, { width: 454, scrollLeft: 0 }), { start: 0, end: 0 });
+  assert.deepEqual(depthColumnWindow(2, 94, 120, { width: 900, scrollLeft: 100 }), { start: 0, end: 2 });
+  assert.deepEqual(depthColumnWindow(48, 94, 120, null), { start: 0, end: 48 });
+});
+
+test('inspector stacks before a split hides a complete column, and an unsticky axis scrolls past tiny plots', () => {
+  assert.equal(depthStackInspection(469, 94), true);
+  assert.equal(depthStackInspection(469, 182.5), true);
+  assert.equal(depthStackInspection(600, 182.5), false);
+  assert.equal(depthStackInspection(600, 94), false);
+  assert.deepEqual(depthColumnWindow(48, 182.5, 120, { width: 110, scrollLeft: 0, stickyAxis: false }), { start: 0, end: 0 });
+  assert.deepEqual(depthColumnWindow(48, 182.5, 120, { width: 110, scrollLeft: 120, stickyAxis: false }), { start: 0, end: 2 });
+  assert.deepEqual(depthColumnWindow(48, 182.5, 120, { width: 110, scrollLeft: 300, stickyAxis: false }), { start: 0, end: 3 });
+});
+
+test('standalone static depth retains every dense sample, zero hit target and exact axis label', () => {
+  const levels: [string, string][] = Array.from({ length: 128 }, (_, index) => [`${100 + index}.00000001`, '0']);
+  const input = series(Array.from({ length: 48 }, (_, index) => book(index, '0', { bids: levels, asks: levels })),
+    { step: '1', basis: 'mono', end: 48n * second });
+  const selected = bin(40, 50);
+  const markup = renderToStaticMarkup(createElement(DepthMap, { series: input, bins: [selected], selected, onSelect: () => {} }));
+  assert.equal([...markup.matchAll(/data-sample="/g)].length, 48);
+  assert.equal([...markup.matchAll(/class="lab-depth__cell /g)].length, 48 * 128 * 2);
+  assert.equal([...markup.matchAll(/lab-depth__cell--zero/g)].length, 48 * 128 * 2);
+  assert.match(markup, /data-sample="0"/);
+  assert.match(markup, /data-sample="47"/);
+  assert.match(markup, />227\.00000001<\/text>/);
+  assert.match(markup, /<tspan x="8">Bin lower edge<\/tspan><tspan x="8" dy="11">\(USD\)<\/tspan>/);
+  assert.match(markup, /price bin \[100\.00000001, 101\.00000001\) USD · size 0 base units \(measured zero\)/);
+});
 
 test('four sparse snapshots remain four discrete samples without interpolating intervening depth', () => {
   const input = series(observed);
@@ -135,7 +178,7 @@ test('row and sample limits expose omission without inventing aggregate rows', (
 test('ascending native grids retain nonzero asks beyond the old drawing cap', () => {
   const bids: [string, string][] = Array.from({ length: 128 }, (_, index) => [String(100 + index), index === 50 ? '3' : '0']);
   const asks: [string, string][] = bids.map(([price], index) => [price, index === 127 ? '9' : '0']);
-  const input = series([book(1, '0', { bids, asks })], { step: '1', basis: 'mono' });
+  const input = series([book(1, '0', { bids, asks, grid: { low: '100', high: '228', bestBid: '150', bestAsk: '227', partial: false } })], { step: '1', basis: 'mono' });
   const model = depthMapModel(input), sample = model.samples[0]!;
   assert.equal(sample.rows.length, 256);
   assert.equal(sample.omitted, 0);
@@ -148,7 +191,8 @@ test('ascending native grids retain nonzero asks beyond the old drawing cap', ()
 test('offscreen native sizes remain in exact totals while drawing and history stay bounded', () => {
   const bids: [string, string][] = Array.from({ length: 144 }, (_, index) => [String(100 + index), index === 0 ? '0.1' : index === 143 ? '0.2' : '0']);
   const asks: [string, string][] = bids.map(([price], index) => [price, index === 143 ? '0.9' : '0']);
-  const input = series(Array.from({ length: 60 }, (_, index) => book(index, '0', { bids, asks })), { step: '1', basis: 'mono', end: 60n * second });
+  const input = series(Array.from({ length: 60 }, (_, index) => book(index, '0', { bids, asks,
+    grid: { low: '100', high: '244', bestBid: '100', bestAsk: '243', partial: false } })), { step: '1', basis: 'mono', end: 60n * second });
   const model = depthMapModel(input), sample = model.samples[47]!;
   assert.equal(model.samples.length, 48);
   assert.equal(model.omitted, 12);
@@ -163,7 +207,7 @@ test('offscreen native sizes remain in exact totals while drawing and history st
   assert.match(markup, /32 omitted/);
   assert.match(markup, /32 observed rows omitted from drawing; included in totals/);
   assert.match(markup, /Observed ask <b class="lab-depth__ask">0\.9/);
-  assert.match(markup, /Normalized imbalance <b>-50\.0%/);
+  assert.match(markup, /Grid imbalance <b>-50\.0000%/);
 });
 
 test('changed units and price grouping fence local selections instead of retaining old scope', () => {
@@ -256,6 +300,220 @@ test('rebound discovery is offered only for actual qualifying rows in the observ
   assert.doesNotMatch(missing, />Next rebound<\/button>|lab-depth__cell--rebound/);
   const future = render(series(observed, { end: 20n * second }));
   assert.doesNotMatch(future, />Next rebound<\/button>|lab-depth__cell--rebound/);
+});
+
+test('held native books show receipt age first, sample lag separately, and clipped exact cutoff evidence', () => {
+  const input = series([book(10, '1', { observed: 6n * second })], { basis: 'mono', step: '1', end: 10_100_000_000n });
+  const selected = bin(10, 20);
+  const markup = renderToStaticMarkup(createElement(DepthMap, { series: input, bins: [selected], selected, onSelect: () => {} }));
+  assert.match(markup, /Book receipt age <b>4\.100s<\/b>/);
+  assert.match(markup, /Sample lag <b>0\.100s<\/b>/);
+  assert.ok(markup.indexOf('Book receipt age') < markup.indexOf('Sample lag'));
+  const inspection = markup.slice(markup.indexOf('aria-label="Selected depth evidence"'));
+  const face = inspection.slice(0, inspection.indexOf('<details'));
+  assert.ok(face.indexOf('Sample lag') < face.indexOf('Grid imbalance'));
+  assert.match(face, /Prior observation only; intervening depth unknown/);
+  assert.doesNotMatch(face, /Size: base units|Exact midpoint ±1 bp|Three consecutive observed samples only/);
+  assert.match(inspection, /Ages are measured to the exclusive selected cutoff/);
+  assert.match(inspection, /Size: base units/);
+  assert.match(inspection, /Exact midpoint ±1 bp/);
+  assert.match(markup, /Exclusive cutoff 10100000000 ns/);
+  assert.match(markup, /book receipt age 4100000000 ns · sample lag 100000000 ns/);
+  const historical = renderToStaticMarkup(createElement(DepthMap, { series: series([book(6, '1')], { end: input.end }), bins: [selected], selected, onSelect: () => {} }));
+  assert.match(historical, /Snapshot age <b>4\.100s<\/b>/);
+  assert.doesNotMatch(historical, /Book receipt age|Sample lag/);
+});
+
+test('identical native touches produce three disclosed grid ratios without changing exact band evidence', () => {
+  for (const [low, expected, outside] of [[88, 0, null], [75, 1, 'Ask'], [100, -1, 'Bid']] as const) {
+    const bids: [string, string][] = Array.from({ length: 24 }, (_, index) => [String(low + index), low + index === 98 ? '1' : '0']);
+    const asks: [string, string][] = bids.map(([price]) => [price, price === '100' ? '1' : '0']);
+    const input = series([book(1, '0', { bids, asks, grid: { low: String(low), high: String(low + 24), bestBid: '98', bestAsk: '100', partial: false },
+      band: { bid_base: '0.3', ask_base: '0.1' } })], { basis: 'mono', step: '1' });
+    const sample = depthMapModel(input).samples[0]!;
+    assert.equal(sample.imbalance, expected);
+    assert.equal(sample.band.value, 0.5);
+    const selected = bin(0, 10);
+    const markup = renderToStaticMarkup(createElement(DepthMap, { series: input, bins: [selected], selected, onSelect: () => {} }));
+    assert.ok(markup.includes(`[${low}, ${low + 24}) USD`));
+    assert.match(markup, /±1 bp imbalance <b>\+50\.0000%/);
+    if (outside) assert.match(markup, new RegExp(`${outside} touch \\d+ · outside grid`));
+    else assert.doesNotMatch(markup, /touch \d+ · outside grid/);
+    assert.match(markup, expected === 0 ? /Grid imbalance <b>0\.0000%/ : expected > 0 ? /Grid imbalance <b>\+100\.0000%/ : /Grid imbalance <b>-100\.0000%/);
+  }
+});
+
+test('partial and missing interior cells withhold grid ratios without discarding exact admitted totals or native bands', () => {
+  const full = book(1, '2', { bids: [['98', '2'], ['99', '0'], ['100', '0']], asks: [['98', '0'], ['99', '0'], ['100', '1']],
+    grid: { low: '98', high: '101', bestBid: '98', bestAsk: '100', partial: false }, band: { bid_base: '1', ask_base: '1' } });
+  const selected = bin(0, 10);
+  const render = (input: Series) => renderToStaticMarkup(createElement(DepthMap, { series: input, bins: [selected], selected, onSelect: () => {} }));
+  for (const incomplete of [{ ...full, grid: { ...full.grid!, partial: true } }, { ...full, bids: [['98', '2'], ['100', '0']] as [string, string][] }]) {
+    const input = series([incomplete], { basis: 'mono', step: '1' });
+    const sample = depthMapModel(input).samples[0]!;
+    assert.equal(sample.bid, '2');
+    assert.equal(sample.ask, '1');
+    assert.equal(sample.imbalance, null);
+    assert.equal(sample.imbalanceReason, 'incomplete grid cells');
+    assert.equal(sample.band.value, 0);
+    const markup = render(input);
+    assert.match(markup, /Grid imbalance <b>Unavailable<\/b>/);
+    assert.match(markup, /±1 bp imbalance <b>0\.0000%<\/b>/);
+    assert.match(markup, /Observed bid <b class="lab-depth__bid">2<\/b>/);
+    assert.match(markup, /Observed ask <b class="lab-depth__ask">1<\/b>/);
+  }
+  for (const [band, reason] of [['uncovered', 'observed edges'], ['work_limit', 'quota'], [null, 'unavailable'],
+    [{ bid_base: '0', ask_base: '0' }, 'zero total']] as const) {
+    const input = series([{ ...full, band }], { basis: 'mono', step: '1' });
+    const sample = depthMapModel(input).samples[0]!;
+    assert.equal(sample.band.value, null);
+    assert.ok(sample.band.reason!.includes(reason));
+    assert.notEqual(sample.imbalance, null);
+    const markup = render(input);
+    assert.match(markup, /Grid imbalance <b>\+33\.3333%<\/b>/);
+    assert.match(markup, /±1 bp imbalance <b>Unavailable<\/b>/);
+  }
+  const zero = depthMapModel(series([{ ...full, bids: full.bids.map(([price]) => [price, '0'] as const),
+    asks: full.asks.map(([price]) => [price, '0'] as const) }], { basis: 'mono', step: '1' })).samples[0]!;
+  assert.equal(zero.bid, '0');
+  assert.equal(zero.ask, '0');
+  assert.equal(zero.imbalance, null);
+  assert.equal(zero.imbalanceReason, 'zero total size');
+});
+
+test('exact Reservoir one-bp bands include both endpoints and exclude farther rows with exact sums', () => {
+  const exact = book(1, '0', { bids: [['99.999', '0.1'], ['99.99', '0.2'], ['99.98', '100']],
+    asks: [['100.001', '0.1'], ['100.01', '0.1'], ['100.02', '100']] });
+  const input = series([exact], { key: '["reservoir","fixture","BTC","USD"]' });
+  const sample = depthMapModel(input).samples[0]!;
+  assert.deepEqual(sample.band, { value: 0.2, reason: null, bid: '0.3', ask: '0.2', low: '99.99', high: '100.01' });
+  const uncovered = depthMapModel({ ...input, books: [{ ...exact, asks: [['100.001', '0.1']] }] }).samples[0]!;
+  assert.equal(uncovered.band.value, null);
+  assert.match(uncovered.band.reason!, /edges/);
+  const zero = depthMapModel({ ...input, books: [{ ...exact, bids: exact.bids.map(([price]) => [price, '0'] as const),
+    asks: exact.asks.map(([price]) => [price, '0'] as const) }] }).samples[0]!;
+  assert.equal(zero.band.value, null);
+  assert.equal(zero.band.reason, 'zero total size');
+  assert.equal(depthMapModel(series([exact])).samples[0]!.band.value, null);
+});
+
+test('near-balanced economic ratios retain sign and precision below pixel resolution', () => {
+  for (const sign of [1, -1]) {
+    const input = series([book(1, sign > 0 ? '1.00000000000000000001' : '1', {
+      asks: [['101', sign > 0 ? '1' : '1.00000000000000000001']] })]);
+    const sample = depthMapModel(input).samples[0]!;
+    assert.ok(sample.imbalance! * sign > 0);
+    assert.ok(Math.abs(sample.imbalance! - sign * 5e-21) < 1e-35);
+    const selected = bin(0, 10);
+    const markup = renderToStaticMarkup(createElement(DepthMap, { series: input, bins: [selected], selected, onSelect: () => {} }));
+    assert.ok(markup.includes(`Top-20 imbalance <b>${sign > 0 ? '+' : '-'}&lt;0.0001%`));
+  }
+});
+
+test('rendered Top-20, grid and covered band ratios use exact signed display boundaries', () => {
+  const selected = bin(0, 10);
+  const cases = [
+    ['1.000001', '0.999999', '0.0001%'],
+    ['1.0000009', '0.9999991', '&lt;0.0001%'],
+    ['1.00000000000000000001', '1', '&lt;0.0001%'],
+    ['999999999999999999999999999999', '1', '≈100.0000%'],
+    ['1', '0', '100.0000%'],
+  ] as const;
+  for (const [larger, smaller, magnitude] of cases) for (const sign of ['+', '-'] as const) {
+    const bid = sign === '+' ? larger : smaller;
+    const ask = sign === '+' ? smaller : larger;
+    const expected = `${sign}${magnitude}`;
+    const historical = series([book(1, bid, { bids: [['99.99', bid]], asks: [['100.01', ask]] })],
+      { key: '["reservoir","fixture","BTC","USD"]' });
+    const native = series([book(1, bid, {
+      bids: [['99', bid], ['100', '0']], asks: [['99', '0'], ['100', ask]],
+      grid: { low: '99', high: '101', bestBid: '99.99', bestAsk: '100.01', partial: false },
+      band: { bid_base: bid, ask_base: ask },
+    })], { basis: 'mono', step: '1' });
+    for (const [input, label] of [[historical, 'Top-20'], [native, 'Grid']] as const) {
+      const markup = renderToStaticMarkup(createElement(DepthMap, { series: input, bins: [selected], selected, onSelect: () => {} }));
+      assert.ok(markup.includes(`${label} imbalance <b>${expected}</b>`), `${label}: ${bid} / ${ask}`);
+      assert.ok(markup.includes(`±1 bp imbalance <b>${expected}</b>`), `${label} band: ${bid} / ${ask}`);
+    }
+  }
+});
+
+test('rendered depth ratios distinguish balance, measured zero totals and absent sides', () => {
+  const selected = bin(0, 10);
+  for (const [bid, ask, expected] of [
+    ['1', '1', '0.0000%'], ['0', '0', 'Unavailable'], ['1', null, 'Unavailable'], [null, '1', 'Unavailable'],
+  ] as const) {
+    const bids: Depth['bids'] = bid === null ? [] : [['99.99', bid]];
+    const asks: Depth['asks'] = ask === null ? [] : [['100.01', ask]];
+    const historical = series([book(1, '0', { bids, asks })], { key: '["reservoir","fixture","BTC","USD"]' });
+    const native = series([book(1, '0', {
+      bids: bid === null ? [] : [['99', bid], ['100', '0']],
+      asks: ask === null ? [] : [['99', '0'], ['100', ask]],
+      grid: { low: '99', high: '101', bestBid: '99.99', bestAsk: '100.01', partial: false },
+      band: bid === null || ask === null ? null : { bid_base: bid, ask_base: ask },
+    })], { basis: 'mono', step: '1' });
+    for (const [input, label] of [[historical, 'Top-20'], [native, 'Grid']] as const) {
+      const markup = renderToStaticMarkup(createElement(DepthMap, { series: input, bins: [selected], selected, onSelect: () => {} }));
+      assert.ok(markup.includes(`${label} imbalance <b>${expected}</b>`));
+      assert.ok(markup.includes(`±1 bp imbalance <b>${expected}</b>`));
+      if (bid === null) assert.match(markup, /Observed bid <b class="lab-depth__bid">unknown<\/b>/);
+      if (ask === null) assert.match(markup, /Observed ask <b class="lab-depth__ask">unknown<\/b>/);
+    }
+  }
+});
+
+test('only withheld boundaries after the selected sample and before the clipped cutoff are disclosed', () => {
+  const input = series([book(10, '1', { observed: 6n * second }), book(12, '2')], { basis: 'mono', step: '1', end: 12n * second,
+    depthFences: [{ t: 9n * second, reason: 'earlier' }, { t: 10n * second, reason: 'equal-sample' },
+      { t: 11n * second, reason: 'intervening-rejection' }, { t: 11_500_000_000n, reason: 'latest-rejection' },
+      { t: 12n * second, reason: 'at-cutoff' }, { t: 13n * second, reason: 'future' }] });
+  const selected = bin(10, 20);
+  const markup = renderToStaticMarkup(createElement(DepthMap, { series: input, bins: [selected], selected, onSelect: () => {} }));
+  assert.match(markup, /Depth withheld after this sample and before cutoff/);
+  assert.match(markup, /intervening-rejection/);
+  assert.match(markup, /latest-rejection/);
+  const inspection = markup.slice(markup.indexOf('aria-label="Selected depth evidence"'));
+  const face = inspection.slice(0, inspection.indexOf('<details'));
+  assert.match(face, /Depth withheld · latest \+11\.5s before cutoff/);
+  assert.doesNotMatch(face, /intervening-rejection|latest-rejection/);
+  assert.doesNotMatch(markup, /earlier|equal-sample|at-cutoff|future|block-12/);
+  const rewind = renderToStaticMarkup(createElement(DepthMap, { series: { ...input, end: 11n * second }, bins: [selected], selected, onSelect: () => {} }));
+  assert.doesNotMatch(rewind, /intervening-rejection|latest-rejection|Depth withheld/);
+});
+
+test('indexed rebound preserves decimal-equivalent prices, sides and measured zeros at dense retained caps', () => {
+  const input = series(Array.from({ length: 48 }, (_, index) => book(index, '0', {
+    bids: Array.from({ length: 128 }, (_, price) => [index % 2 ? `${100 + price}.00` : `${100 + price}e0`, index === 46 ? '0' : index === 47 ? '3' : '5'] as const),
+    asks: Array.from({ length: 128 }, (_, price) => [String(100 + price), '7'] as const),
+  })), { step: '1', basis: 'mono', end: 48n * second });
+  const model = depthMapModel(input);
+  for (const row of model.samples[47]!.rows) {
+    const evidence = depthRebound(model, 47, row);
+    if (row.side === 'bid') assert.deepEqual(evidence?.sizes, ['5', '0', '3']);
+    else assert.equal(evidence, null);
+  }
+  assert.equal(model.samples[47]!.rows.length, 256);
+  const geometry = depthGeometry(model);
+  const first = geometry.cells[46]!.find(cell => cell.row.side === 'bid' && cell.row.price === '100e0')!;
+  const last = geometry.cells[47]!.find(cell => cell.row.side === 'bid' && cell.row.price === '100.00')!;
+  assert.equal(first.y, last.y);
+  assert.ok(first.height > 0 && last.height > 0);
+});
+
+test('SVG titles contain complete single-string sample, cell, rebound and omission evidence', () => {
+  const bids: [string, string][] = Array.from({ length: 100 }, (_, index) => [String(200 - index), '10']);
+  const input = series([book(1, '10', { bids }), book(11, '4', { bids: bids.map(([price]) => [price, '4']) }),
+    book(21, '8', { bids: bids.map(([price]) => [price, '8']) })]);
+  const selected = bin(20, 30);
+  const markup = renderToStaticMarkup(createElement(DepthMap, { series: input, bins: [selected], selected, onSelect: () => {} }));
+  const titles = [...markup.matchAll(/<title>(.*?)<\/title>/g)].map(match => match[1]!);
+  assert.ok(titles.some(title => title.includes('observed sample')));
+  assert.ok(titles.some(title => title.includes('bid · price 200 USD · size 8 base units') && title.includes('decrease → rebound: 10 → 4 → 8')));
+  assert.ok(titles.includes('Selected three-observation pattern · 4 base units'));
+  assert.ok(titles.includes('4 observed rows omitted from this column by the render cap; included in sample totals. Omitted rows are not inferred zero or missing.'));
+  assert.ok(titles.every(title => title.length > 0 && !title.includes('undefined') && !title.includes('[object')));
+  assert.match(markup, /data-sample="2"/);
+  assert.match(markup, /data-row="0"/);
 });
 
 test('selected evidence exposes exact price and real references without later diagnostic leakage', () => {
