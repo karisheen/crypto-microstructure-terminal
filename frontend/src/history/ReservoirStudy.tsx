@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { applyTheme, DEFAULT_THEME } from '../orderflow/lib/theme';
 import rawStudy from './reservoir.json?raw';
 import { parseStudy, studyAt } from './study-model';
@@ -8,8 +8,10 @@ import type { StudyBar, StudyMarket } from './study-model';
 import { StudyChart } from './StudyChart';
 import { StudyDepth, StudyTape } from './StudyDepth';
 import { StudyFlow, StudyLiquidity } from './StudyFlow';
+import { LabBoundary } from '../lab/LabBoundary';
 import './study.css';
 
+const StudyLab = lazy(() => import('../lab/NativeLab').then(module => ({ default: module.StudyLab })));
 const study = parseStudy(rawStudy);
 const initialMs = Date.UTC(2026, 10, 17, 4, 9, 31);
 const clamp = (time: number) => Math.max(study.startMs, Math.min(study.endMs, time));
@@ -36,19 +38,40 @@ function lastClosedBar(market: StudyMarket, atMs: number): StudyBar | undefined 
   return bars[low - 1];
 }
 
+// Step between execution timestamps, admitting every tied print together.
+function executionTime(market: StudyMarket, atMs: number, direction: -1 | 1): number | null {
+  let low = 0;
+  let high = market.trades.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const time = market.trades[mid]![0];
+    if (time < atMs || direction === 1 && time === atMs) low = mid + 1;
+    else high = mid;
+  }
+  return market.trades[direction === -1 ? low - 1 : low]?.[0] ?? null;
+}
+
 export default function ReservoirStudy() {
   const [atMs, setAtMs] = useState(() => clamp(initialMs));
   const [selected, setSelected] = useState('BTC');
   const [playing, setPlaying] = useState(false);
+  const [flowOpen, setFlowOpen] = useState(false);
   const [speed, setSpeed] = useState(4);
   const cursor = useRef(atMs);
   const playback = useRef<StudyClock | null>(null);
   const marketStrip = useRef<HTMLElement>(null);
+  const flowTrigger = useRef<HTMLButtonElement>(null);
+  const closeFlow = useCallback(() => {
+    setFlowOpen(false);
+    flowTrigger.current?.focus();
+  }, []);
   const market = requireMarket(selected);
   const view = useMemo(() => studyAt(market, atMs), [market, atMs]);
   const selectedBar = lastClosedBar(market, atMs);
   const latestFill = view.trades[view.trades.length - 1];
   const touch = view.book;
+  const previousExecution = executionTime(market, atMs, -1);
+  const nextExecution = executionTime(market, atMs, 1);
 
   useEffect(() => { applyTheme(DEFAULT_THEME); }, []);
   useLayoutEffect(() => {
@@ -63,9 +86,12 @@ export default function ReservoirStudy() {
   useEffect(() => {
     if (!playing) return;
     let frame = 0;
+    let publishedAt = performance.now();
     const advance = (now: number) => {
       const next = studyClockFrame(playback.current!, now, cursor.current, study.endMs);
-      if (next !== cursor.current) {
+      // Keep the actual elapsed-time anchor; only bound analytical publication work.
+      if (next !== cursor.current && (!flowOpen || now - publishedAt >= 100 || next === study.endMs)) {
+        publishedAt = now;
         cursor.current = next;
         setAtMs(next);
       }
@@ -74,7 +100,7 @@ export default function ReservoirStudy() {
     };
     frame = requestAnimationFrame(advance);
     return () => cancelAnimationFrame(frame);
-  }, [playing]);
+  }, [playing, flowOpen]);
 
   const seek = (value: number) => {
     const next = clamp(value);
@@ -83,6 +109,19 @@ export default function ReservoirStudy() {
     setAtMs(next);
     if (next === study.endMs) setPlaying(false);
   };
+
+  const pauseAt = useCallback((value: number) => {
+    const next = clamp(value);
+    playback.current = createStudyClock(next, performance.now(), 0);
+    cursor.current = next;
+    setAtMs(next);
+    setPlaying(false);
+  }, []);
+
+  const seekFromLab = useCallback((ns: bigint) => {
+    // Investigation supplies closed-bin end - 1ns. Floor, never round into the next bin.
+    pauseAt(Math.min(cursor.current, Number(ns / 1_000_000n)));
+  }, [pauseAt]);
 
   const setPlayback = (nextPlaying: boolean, nextSpeed: number) => {
     const now = performance.now();
@@ -97,7 +136,7 @@ export default function ReservoirStudy() {
     setSpeed(nextSpeed);
   };
 
-  return <main className="reservoir-study" data-testid="reservoir-study" aria-label="Historical reservoir study">
+  return <main className={`reservoir-study${flowOpen ? ' study-lab-open' : ''}`} data-testid="reservoir-study" aria-label="Historical reservoir study">
     <header className="study-command">
       <div className="study-command-top">
         <div className="study-identity"><span className="tapephase-wordmark">Tapephase</span><span className="study-state">Historical</span></div>
@@ -118,9 +157,24 @@ export default function ReservoirStudy() {
         }}><span aria-hidden="true">{playing ? 'Ⅱ' : '▶'}</span> {playing ? 'Pause' : 'Play'}</button>
           <label className="study-speed">Speed <select aria-label="Historical speed" value={speed} onChange={event => setPlayback(playing, Number(event.target.value))}>{[1, 2, 4, 8, 16].map(rate => <option key={rate} value={rate}>{rate}×</option>)}</select></label>
           <span className="study-clock-label">UTC</span><time data-testid="study-playhead" dateTime={instant(atMs)}>{preciseClock(atMs)}</time>
-          <details className="study-time-jump"><summary>Set time</summary><label>Seek to UTC <input aria-label="Historical clock" type="time" step="1" min={clock(study.startMs)} max={clock(study.endMs)} value={clock(atMs)} onChange={event => { if (event.target.value) seek(Date.UTC(2026, 10, 17, ...event.target.value.split(':').map(Number) as [number, number, number])); }} /></label></details>
+          <details className="study-time-jump"><summary>Set time</summary><label>Seek to UTC <input aria-label="Historical clock" type="time" step="0.001" min={preciseClock(study.startMs)} max={preciseClock(study.endMs)} value={preciseClock(atMs)} onChange={event => {
+            const value = event.target.value;
+            if (value) seek(Date.parse(`2026-11-17T${value.length === 5 ? `${value}:00` : value}Z`));
+          }} /></label></details>
         </div>
-        <div className="study-timeline"><span>{clock(study.startMs)}</span><input aria-label="Historical time" type="range" min={study.startMs} max={study.endMs} step="1000" value={atMs} onChange={event => seek(Number(event.target.value))} /><span>{clock(study.endMs)}</span></div>
+        <div className="study-execution-controls" role="group" aria-label="Step execution time" title="Pause at the previous or next execution timestamp. All fills tied at the same millisecond are admitted together.">
+          <button type="button" aria-label="Previous execution" disabled={previousExecution === null} onClick={() => { if (previousExecution !== null) pauseAt(previousExecution); }}>Previous execution</button>
+          <button type="button" aria-label="Next execution" disabled={nextExecution === null} onClick={() => { if (nextExecution !== null) pauseAt(nextExecution); }}>Next execution</button>
+        </div>
+        <button ref={flowTrigger} type="button" className="study-lab-toggle" aria-pressed={flowOpen} onClick={() => setFlowOpen(value => !value)}>{flowOpen ? 'Market overview' : 'Flow Lab'}</button>
+        <div className="study-timeline"><span>{clock(study.startMs)}</span><input aria-label="Historical time" type="range" min={study.startMs} max={study.endMs} step="1" value={atMs} onChange={event => seek(Number(event.target.value))} onKeyDown={event => {
+          // Keep millisecond seeks exact without changing the transport's one-second arrow keys.
+          const direction = event.key === 'ArrowLeft' || event.key === 'ArrowDown' ? -1
+            : event.key === 'ArrowRight' || event.key === 'ArrowUp' ? 1 : 0;
+          if (!direction) return;
+          event.preventDefault();
+          seek(cursor.current + direction * 1000);
+        }} /><span>{clock(study.endMs)}</span></div>
       </div>
     </header>
 
@@ -130,13 +184,17 @@ export default function ReservoirStudy() {
       <div className="study-readout-item"><span className="study-eyebrow">LAST CROSSED FILL</span><strong className={latestFill ? (latestFill[1] === 'buy' ? 'study-buy' : 'study-sell') : undefined}>{latestFill ? `${latestFill[2]} · ${latestFill[3]} ${market.symbol}` : '—'}</strong><span>{latestFill ? <>{latestFill[1].toUpperCase()} · <time dateTime={instant(latestFill[0])}>{preciseClock(latestFill[0])} UTC</time></> : 'No crossed fills in window'}</span></div>
     </div>
 
-    <div className="study-workspace">
+    {flowOpen ? <div className="study-lab-host"><LabBoundary key={selected} onDismiss={closeFlow} dismissLabel="Market overview" className="study-lab-loading">
+      <Suspense fallback={<p role="status" className="study-lab-loading">Loading Flow Lab… <button type="button" onClick={closeFlow}>Market overview</button></p>}>
+        <StudyLab view={view} onSeek={seekFromLab} />
+      </Suspense>
+    </LabBoundary></div> : <div className="study-workspace">
       <div className="study-chart-cell"><StudyChart view={view} /></div>
       <div className="study-depth-cell"><StudyDepth view={view} /></div>
       <div className="study-tape-cell"><StudyTape view={view} /></div>
       <div className="study-flow-cell"><StudyFlow view={view} /></div>
       <div className="study-liquidity-cell"><StudyLiquidity view={view} /></div>
-    </div>
+    </div>}
 
     <footer className="study-footer">Not live; no account/funding/index/mark · Data: <a href="https://hydromancer.xyz/" target="_blank" rel="noopener noreferrer">Hydromancer B.V.</a> · <a href="https://reservoir.hydromancer.xyz/" target="_blank" rel="noopener noreferrer">Hydromancer Reservoir (reservoir.hydromancer.xyz)</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> · <a href="https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/tree/6b40203b4363771c26d4b1ecfda7dca92263e3d4" target="_blank" rel="noopener noreferrer" aria-label={`Official HF mirror revision ${study.revision}`} title={study.revision}>HF rev {study.revision.slice(0, 8)}</a> · Modified: six perps, UTC window; 1m publisher candles/top-20 L2 samples, crossed fills.</footer>
   </main>;

@@ -7,6 +7,8 @@ import { compareDecimal, quoteAt, quoteAge, quoteConnected } from '../quote-mode
 import { useQuoteTime } from '../useQuoteTime';
 import { useNativeTerminal } from './NativeContext';
 import { FundingReference } from './FundingReference';
+import { PerpLens, perpContextAt } from './PerpLens';
+import './perp-lens.css';
 
 function sameReference(left: Reference | null, right: Reference): boolean {
   return !!left && left.session_id === right.session_id && left.clock_id === right.clock_id
@@ -101,8 +103,9 @@ export function PrimaryQuote({ children }: { children: ReactNode }) {
   const spread = validTouch ? nativeMetric('spread_native')?.value ?? null : null;
   const mid = validTouch ? nativeMetric('mid')?.value ?? null : null;
   const monitor = frame?.monitor;
+  const nativeRow = monitor?.rows.find(item => item.instrument_id === instrument?.instrument_id);
   const row = instrument && monitor ? quoteAt(
-    monitor.rows.find(item => item.instrument_id === instrument.instrument_id), instrument, monitor,
+    nativeRow, instrument, monitor,
     !!available, frameReceivedAt, now,
   ) : null;
   const context = row?.context;
@@ -125,6 +128,14 @@ export function PrimaryQuote({ children }: { children: ReactNode }) {
     </div>
     <div className="hero-primary-actions">
       {primary && frame?.source.display_only && <PrimaryMonitor key={owner} available={!!available} />}
+      {hlDefault && instrument && <PerpLens
+        key={`${owner}:${frame?.source.id}:${row?.epoch}`}
+        scope={`${owner}:${frame?.source.id}:${row?.epoch}`}
+        lane={context ?? null}
+        contextAt={actionTime => monitor ? perpContextAt(nativeRow, instrument, monitor, available,
+          frameReceivedAt, budget?.remaining_seconds ?? 0, actionTime) : null}
+        base={instrument.base.ticker} quote={quote} symbol={instrument.native_symbol}
+        reason={row?.reason ?? null} synthetic={frame?.source.synthetic === true} />}
       {hlDefault && frame?.source.display_only && frame.source.mode === 'live' && frame.source.perpfinder === true &&
         <FundingReference key={owner} available={!!available && !Object.hasOwn(budget?.blocked ?? {}, 'perpfinder')} nativeContext={context ?? null} />}
     </div>

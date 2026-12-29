@@ -1,0 +1,21 @@
+.chart-pane .chart-pane-header .flow-lab-trigger { border-color: var(--accent); border-radius: 0; color: var(--accent); background: transparent; font-weight: 650; white-space: nowrap; }
+.chart-pane .chart-pane-header .flow-lab-trigger:hover:not(:disabled), .chart-pane .chart-pane-header .flow-lab-trigger[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); background: var(--bg-hover); }
+.chart-pane .chart-pane-header .flow-lab-trigger:disabled { opacity: .5; cursor: default; }
+.flow-lab-loading { margin: 0; padding: 8px 12px; color: var(--text-secondary); font: 12px var(--font-ui); }
+.native-flow-lab { box-sizing: border-box; width: min(1880px, calc(100vw - 24px)); height: min(1000px, calc(100dvh - 24px)); max-width: none; max-height: none; margin: auto; padding: 0; border: 1px solid var(--control-edge); border-radius: 0; overflow: hidden; color: var(--text-primary); background: var(--bg-panel); font: 12px/1.4 var(--font-ui); font-variant-numeric: tabular-nums; color-scheme: dark; }
+.native-flow-lab[open] { display: flex; flex-direction: column; }
+.native-flow-lab::backdrop { background: var(--shadow); }
+.native-flow-lab-header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 6px 16px; padding: 7px 12px; border-bottom: 1px solid var(--border); background: var(--bg-surface); }
+.native-flow-lab-header p { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; min-width: 0; color: var(--text-secondary); font-size: 11px; }
+.native-flow-lab-header strong { color: var(--accent); font-weight: 650; }
+.native-flow-lab-header button { flex: none; min-height: 30px; padding: 3px 9px; border: 1px solid var(--control-edge); border-radius: 0; color: var(--text-primary); background: var(--bg-panel-alt); font: 12px var(--font-ui); cursor: pointer; }
+.native-flow-lab-header button:hover { background: var(--bg-hover); }
+.native-flow-lab :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.native-flow-lab-workspace { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: auto; }
+.native-flow-lab-workspace > .flow-lab { flex: 1; min-width: 0; }
+@media (max-width: 650px) {
+  .native-flow-lab { width: calc(100vw - 12px); height: calc(100dvh - 12px); }
+  .native-flow-lab-header { align-items: flex-start; gap: 6px; padding: 7px 8px; }
+  .native-flow-lab-header p { display: grid; }
+  .native-flow-lab-header button { padding-inline: 6px; }
+}

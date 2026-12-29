@@ -1,0 +1,64 @@
+.flow-lab .lab-depth { display: grid; grid-template-columns: minmax(0, 1fr) clamp(250px, 23%, 320px); grid-template-rows: auto auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; height: 100%; overflow: hidden; background: var(--bg-panel); color: var(--text-primary); font-size: 11px; }
+.flow-lab .lab-depth__toolbar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+.flow-lab .lab-depth__toolbar > div:first-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; margin-right: auto; }
+.flow-lab .lab-depth__toolbar strong { font: 650 11px var(--font-mono); letter-spacing: .08em; }
+.flow-lab .lab-depth__toolbar span, .flow-lab .lab-depth__coverage { color: var(--text-secondary); }
+.flow-lab .lab-depth label { display: inline-flex; align-items: center; gap: 5px; }
+.flow-lab .lab-depth input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
+.flow-lab .lab-depth__legend { display: flex; align-items: center; gap: 5px; font-family: var(--font-mono); }
+.flow-lab .lab-depth__legend i { display: block; width: 11px; height: 12px; background: var(--text-primary); }
+.flow-lab .lab-depth .lab-depth__bid { color: var(--buy); }
+.flow-lab .lab-depth .lab-depth__ask { color: var(--sell); }
+.flow-lab .lab-depth__coverage { grid-column: 1 / -1; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 3px 12px; padding: 5px 10px; border-bottom: 1px solid var(--border); font-size: 10px; }
+.flow-lab .lab-depth__plot { grid-column: 1; grid-row: 3; min-width: 0; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.flow-lab .lab-depth__plot svg { display: block; max-width: none; }
+.flow-lab .lab-depth__plot text { fill: var(--text-secondary); font: 10px var(--font-mono); font-variant-numeric: tabular-nums; }
+.flow-lab .lab-depth__plot .lab-depth__axis-title { font-size: 9px; }
+.flow-lab .lab-depth__grid { stroke: var(--border); stroke-width: .6; stroke-dasharray: 2 5; }
+.flow-lab .lab-depth__sample { fill: var(--bg-panel-alt); stroke: var(--border); stroke-width: .6; cursor: pointer; }
+.flow-lab .lab-depth__selection { fill: none; stroke: var(--accent); stroke-width: 1.3; pointer-events: none; }
+.flow-lab .lab-depth__row-selection { fill: none; stroke: var(--text-primary); stroke-width: 1; pointer-events: none; }
+.flow-lab .lab-depth__pattern-selection { fill: none; stroke: var(--warn); stroke-width: 2; pointer-events: none; }
+.flow-lab .lab-depth__gap { stroke: var(--border); stroke-dasharray: 2 4; }
+.flow-lab .lab-depth__segment { stroke: var(--warn); stroke-dasharray: 4 3; stroke-width: 1.5; }
+.flow-lab .lab-depth__plot .lab-depth__fence-label { fill: var(--warn); font-size: 9px; }
+.flow-lab .lab-depth__plot .lab-depth__omission { fill: var(--warn); font-size: 9px; }
+.flow-lab .lab-depth__totals .lab-depth__omission { color: var(--warn); }
+.flow-lab .lab-depth__plot .lab-depth__bid { fill: var(--buy); }
+.flow-lab .lab-depth__plot .lab-depth__ask { fill: var(--sell); }
+.flow-lab .lab-depth__cell { cursor: crosshair; pointer-events: fill; }
+.flow-lab .lab-depth__cell--bid { fill: var(--buy); }
+.flow-lab .lab-depth__cell--ask { fill: var(--sell); }
+.flow-lab .lab-depth__cell--zero { stroke: var(--border); stroke-width: .6; stroke-dasharray: 2 2; }
+.flow-lab .lab-depth__cell--rebound { stroke: var(--warn); stroke-width: .8; }
+.flow-lab .lab-depth__cell:hover { stroke: var(--text-primary); stroke-width: 1; }
+.flow-lab .lab-depth__controls { grid-column: 1 / -1; grid-row: 4; display: flex; align-items: center; flex-wrap: wrap; gap: 5px 9px; padding: 5px 10px; border-block: 1px solid var(--border); }
+.flow-lab .lab-depth__controls select, .flow-lab .lab-depth__controls button { font: 10px var(--font-mono); color: var(--text-primary); background: var(--bg-panel-alt); border: 1px solid var(--border); border-radius: 0; min-height: 24px; padding: 2px 5px; max-width: 220px; }
+.flow-lab .lab-depth__controls button { cursor: pointer; }
+.flow-lab .lab-depth__controls button:disabled { opacity: .4; cursor: default; }
+.flow-lab .lab-depth :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.flow-lab .lab-depth__inspection { grid-column: 2; grid-row: 3; min-width: 0; min-height: 0; overflow: auto; scrollbar-width: thin; border-left: 1px solid var(--border); padding: 6px 10px; font: 10px/1.5 var(--font-mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.flow-lab .lab-depth__totals { display: flex; flex-wrap: wrap; gap: 3px 18px; border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-bottom: 4px; }
+.flow-lab .lab-depth__totals > span:last-child { color: var(--text-secondary); }
+.flow-lab .lab-depth__totals b { font-weight: 600; }
+.flow-lab .lab-depth__evidence { display: flex; flex-wrap: wrap; gap: 3px 16px; }
+.flow-lab .lab-depth__evidence > span:last-child { flex-basis: 100%; color: var(--text-secondary); }
+.flow-lab .lab-depth__technical { margin-top: 5px; color: var(--text-secondary); }
+.flow-lab .lab-depth__technical summary { cursor: pointer; color: var(--text-primary); }
+.flow-lab .lab-depth__reference { border-top: 1px solid var(--border); padding-block: 5px; }
+.flow-lab .lab-depth__reference dl { margin: 4px 0; }
+.flow-lab .lab-depth__reference dl > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.flow-lab .lab-depth__reference dt { color: var(--text-primary); }
+.flow-lab .lab-depth__reference dd { margin: 0; }
+.flow-lab .lab-depth__diagnostic { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 1px 10px; color: var(--text-secondary); }
+.flow-lab .lab-depth__diagnostic strong { color: var(--warn); }
+.flow-lab .lab-depth__diagnostic > span:last-child { flex-basis: 100%; }
+.flow-lab .lab-depth__empty { grid-column: 1; grid-row: 3; display: grid; place-items: center; min-height: 0; overflow: auto; padding: 20px; color: var(--text-secondary); }
+@media (max-width: 1100px) {
+  .flow-lab .lab-depth__toolbar { gap: 5px 10px; }
+  .flow-lab .lab-depth__controls select { max-width: 175px; }
+}
+@media (max-width: 800px) {
+  .flow-lab .lab-depth { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(120px, 1fr) auto minmax(0, 110px); overflow: auto; }
+  .flow-lab .lab-depth__inspection { grid-column: 1; grid-row: 5; border-left: 0; border-top: 1px solid var(--border); }
+}

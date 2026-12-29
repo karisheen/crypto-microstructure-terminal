@@ -189,6 +189,7 @@ test('no matching envelopes, lost-only truncation and an HTTP error remain disti
   assert.equal(owner.getSnapshot().data!.complete, false);
   assert.equal(owner.getSnapshot().data!.examined, '591');
   assert.match(owner.getSnapshot().error!, /HTTP 503/);
+  assert.equal(owner.getSnapshot().rejectedScope, null);
 });
 
 test('obsolete generation and unadmitted response cursors cannot install rows', async () => {
@@ -199,6 +200,55 @@ test('obsolete generation and unadmitted response cursors cannot install rows', 
     assert.equal(owner.getSnapshot().data!.rows.length, 0);
     assert.equal(owner.getSnapshot().data!.complete, false);
     assert.match(owner.getSnapshot().error!, /Obsolete/);
+    assert.deepEqual(owner.getSnapshot().rejectedScope, scope);
+  }
+});
+
+test('rejected history fences earlier singleton actions until a successful explicit reread', async () => {
+  for (const failure of ['http', 'generation', 'cursor']) {
+    const { owner, calls } = deferred();
+    const run = owner.read({ start: '591', end: '592', limit: 100 });
+    calls[0]!.resolve(response([envelope('1', '0')]));
+    await Promise.resolve();
+    if (failure === 'http') calls[1]!.reject(new Error('HTTP 409: obsolete session generation'));
+    else calls[1]!.resolve(response([envelope('2', '0')], failure === 'generation' ? { generation: '5' } : { cursor: '590' }));
+    await run;
+    assert.equal(owner.getSnapshot().data!.rows.length, 1, 'earlier exact evidence remains inspectable');
+    assert.deepEqual(owner.getSnapshot().rejectedScope, scope);
+    owner.suspend();
+    owner.update(scope, true);
+    assert.deepEqual(owner.getSnapshot().rejectedScope, scope, 'reopening the same frame is not fresh admission');
+    owner.update(null, false);
+    await owner.read({ start: '592', end: '592', limit: 100 });
+    owner.update(scope, true);
+    assert.deepEqual(owner.getSnapshot().rejectedScope, scope, 'returning to the rejected owner cannot revive actions');
+    assert.equal(calls.length, 2, 'scope changes and unavailable-owner reads make no requests');
+
+    const failedReread = owner.read({ start: '592', end: '592', limit: 100 });
+    assert.deepEqual(owner.getSnapshot().rejectedScope, scope, 'starting a reread does not restore actions');
+    calls[2]!.reject(new Error('HTTP 503: source unavailable'));
+    await failedReread;
+    assert.deepEqual(owner.getSnapshot().rejectedScope, scope, 'an unrelated read failure cannot restore admission');
+    const recovery = owner.read({ start: '592', end: '592', limit: 100 });
+    calls[3]!.resolve(response([envelope('3', '0')]));
+    await recovery;
+    assert.equal(owner.getSnapshot().rejectedScope, null);
+    assert.equal(owner.getSnapshot().data!.rows[0]!.envelope.ingest_ordinal, '3');
+    assert.equal(calls.length, 4);
+  }
+});
+
+test('fresh reconciled admission releases a rejection without requesting history', async () => {
+  for (const fresh of [{ ...scope, generation: '5' }, { ...scope, frontier: '593', highwater: '593' }]) {
+    const { owner, calls } = deferred();
+    const run = owner.read({ start: '592', end: '592', limit: 100 });
+    calls[0]!.reject(new Error('HTTP 409: obsolete session generation'));
+    await run;
+    owner.update({ ...scope, frontier: '593' }, true);
+    assert.deepEqual(owner.getSnapshot().rejectedScope, scope, 'lagging bridge evidence is not fresh admission');
+    owner.update(fresh, true);
+    assert.equal(owner.getSnapshot().rejectedScope, null);
+    assert.equal(calls.length, 1);
   }
 });
 
