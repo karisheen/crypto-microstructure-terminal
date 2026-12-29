@@ -16,7 +16,7 @@ export interface EventEnvelope {
   key: { venue: string; api_family: string; instrument_id: string; channel: string; depth: string | null; aggregation: unknown };
   instrument_metadata_version: string; connection_id: string; connection_epoch: string;
   clock_id: string; ingest_ordinal: string; event_index: string;
-  receive_wall_ns: string; receive_mono_ns: string; exchange_event_wall_ns: string | null;
+  receive_wall_ns: string; receive_mono_ns: string; publish_mono_ns?: string | null; exchange_event_wall_ns: string | null;
   exchange_time_kind: string | null; source_mode: string; payload: Record<string, unknown>;
   [field: string]: unknown;
 }
@@ -190,14 +190,18 @@ export class EventHistoryQuery {
 function value(value: unknown): string { return value === null || value === undefined ? 'unavailable' : String(value); }
 export function eventUnits(event: EventEnvelope, instrument?: Instrument): { price: string; quantity: string; settlement: string } {
   const exact = instrument?.instrument_id === event.key.instrument_id && instrument.metadata_version === event.instrument_metadata_version ? instrument : undefined;
-  const settlement = exact?.settlement;
-  return { price: exact?.quote.asset_id ?? 'price unit unavailable for this metadata version',
-    quantity: exact ? `${exact.quantity_unit}; base asset ${exact.base.asset_id}` : 'quantity unit unavailable for this metadata version',
+  const settlement = exact?.settlement, p = event.payload;
+  const trade = 'dedup_key' in p && 'taker_side' in p;
+  const quantity = trade ? value(p.quantity_unit) : exact?.quantity_unit;
+  return { price: 'currency' in p && 'price' in p ? value(p.currency) : exact?.quote.asset_id ?? 'price unit unavailable for this metadata version',
+    quantity: quantity === 'base' && exact?.quantity_unit === 'base'
+      ? `base; base asset ${exact.base.asset_id}` : quantity ?? 'quantity unit unavailable for this metadata version',
     settlement: settlement === null ? 'None declared' : settlement
       ? settlement.ticker && settlement.ticker !== settlement.asset_id ? `${settlement.asset_id} (${settlement.ticker})` : settlement.asset_id
       : 'unavailable' };
 }
-export function describeEvent(event: EventEnvelope, instrument?: Instrument): { kind: string; summary: string; boundary: boolean } {
+export interface EventDescription { kind: string; summary: string; boundary: boolean }
+export function describeEvent(event: EventEnvelope, instrument?: Instrument): EventDescription {
   const p = event.payload, units = eventUnits(event, instrument);
   if ('continuity_lost' in p && 'capture_lost' in p) return { kind: 'Gap', boundary: true,
     summary: `${value(p.reason_code)} · continuity lost: ${value(p.continuity_lost)} · capture lost: ${value(p.capture_lost)}` };
@@ -216,6 +220,7 @@ export function describeEvent(event: EventEnvelope, instrument?: Instrument): { 
   if ('open_interest' in p && 'funding_rate' in p) return { kind: 'Context', boundary: false,
     summary: `mark ${value(p.mark)} ${units.price} · OI ${value(p.open_interest)} ${value(p.open_interest_unit)} · funding ${value(p.funding_rate)} / ${value(p.funding_interval_ns)} ns` };
   if ('kind' in p && 'reason_code' in p && 'detail' in p) return { kind: 'Control',
-    boundary: ['reset', 'disconnect', 'source_change'].includes(String(p.kind)), summary: `${value(p.kind)} · ${value(p.reason_code)}` };
+    boundary: ['reset', 'disconnect', 'source_change', 'rejection'].includes(String(p.kind)),
+    summary: `${p.kind === 'rejection' ? 'Native rejection' : p.kind === 'ack' ? 'Recorded acknowledgement (not a trade or quote)' : value(p.kind)} · ${value(p.reason_code)}` };
   return { kind: 'Unknown payload', summary: 'Unsupported native payload schema; inspect the exact envelope.', boundary: false };
 }

@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } f
 import { request } from '../api';
 import { useSessionStore } from '../orderflow/lib/session/SessionContext';
 import { useNativeTerminal } from './NativeContext';
-import { defaultEventWindow, describeEvent, EventHistoryQuery, eventHistoryPath, eventScope, eventUnits, parseEventWindow, sameEventScope, sampleIsAdmitted } from './event-history';
+import { defaultEventWindow, describeEvent, EventHistoryQuery, eventHistoryPath, eventScope, parseEventWindow, sameEventScope, sampleIsAdmitted } from './event-history';
+import { EventObservation } from './EventObservation';
 import type { EventHistoryResponse, EventSample, EventScope } from './event-history';
 import { traderReason } from '../terminal-incident';
 import { bookmarkEvent, eventPinReadStatus, reconcileEventPins, samePinnedEvent } from './event-pins';
@@ -27,18 +28,6 @@ function ExactDisclosure({ label, active, value, testId }: {
     <summary>{label}</summary>
     {active && open && <pre data-testid={testId}>{JSON.stringify(value(), null, 2)}</pre>}
   </details>;
-}
-
-function describeTraderEvent(...args: Parameters<typeof describeEvent>) {
-  const description = describeEvent(...args);
-  const payload = args[0].payload;
-  if (description.kind === 'Gap') return { ...description,
-    summary: `History gap · continuity lost: ${payload.continuity_lost === true ? 'yes' : payload.continuity_lost === false ? 'no' : 'unknown'} · capture loss reported: ${payload.capture_lost === true ? 'yes' : payload.capture_lost === false ? 'no' : 'unknown'}. ${traderReason(String(payload.reason_code ?? 'gap'))}` };
-  if (description.kind === 'Control') return { ...description,
-    summary: `${payload.kind === 'disconnect' ? 'Connection ended' : payload.kind === 'source_change' ? 'Source observation period changed' : payload.kind === 'reset' ? 'Book reset' : 'Stream control'}. ${traderReason(String(payload.reason_code ?? 'unknown'))}` };
-  if (description.kind === 'Book' && Array.isArray(payload.changes)) return { ...description,
-    summary: `${payload.kind === 'snapshot' ? 'Book snapshot' : 'Book update'} · ${payload.changes.length} changes · depth ${payload.subscribed_depth ?? 'unknown'}${payload.reset_reason ? ` · ${traderReason(String(payload.reset_reason))}` : ''}` };
-  return description;
 }
 
 function describeEventReadReason(reason: string) {
@@ -129,9 +118,8 @@ export function EventDocket({ active, onClose, canOpenLens, onLens, onStageSeek 
   const fieldsDisabled = !readReady || state.busy;
   const selectedIndex = selection && selection.window === sample?.window ? selection.index : null;
   const selected = selectedIndex === null ? null : sample?.rows[selectedIndex];
-  const described = selected ? describeTraderEvent(selected.envelope, instrument) : null;
-  const units = selected ? eventUnits(selected.envelope, instrument) : null;
-  const descriptions = useMemo(() => active ? sample?.rows.map((row, index) => ({ row, index, description: describeTraderEvent(row.envelope, instrument) })) ?? [] : [], [active, sample, instrument]);
+  const described = selected ? describeEvent(selected.envelope, instrument) : null;
+  const descriptions = useMemo(() => active ? sample?.rows.map((row, index) => ({ row, index, description: describeEvent(row.envelope, instrument) })) ?? [] : [], [active, sample, instrument]);
   const rows = useMemo(() => descriptions.filter(item => filter === 'all' || item.description.kind === filter), [descriptions, filter]);
   const selectedOutsideFilter = !!selected && !rows.some(item => item.index === selectedIndex);
   const status = state.busy ? 'reading' : readReason ? 'unavailable' : state.error ? 'error'
@@ -151,10 +139,13 @@ export function EventDocket({ active, onClose, canOpenLens, onLens, onStageSeek 
       <strong>{frame?.source.label ?? 'Source unavailable'}</strong>
       <dl>
         <dt>Current delivery</dt><dd><span data-testid="docket-admission">{nativeDelivery !== undefined ? `D${nativeDelivery}` : 'unavailable'}</span> · {frame?.source.mode ?? 'unknown'}</dd>
+        <dt>Primary</dt><dd>{instrument ? `${instrument.base.ticker || 'Base unavailable'} / ${instrument.quote.ticker || 'Quote unavailable'}` : 'Metadata unavailable'}</dd>
+      </dl>
+      <details><summary>Current owner evidence</summary><dl>
         <dt>Terminal generation</dt><dd>{usable && frame ? frame.generation : 'unavailable'}</dd>
         <dt>Clock</dt><dd>{scope?.clockId ?? 'unavailable'}</dd>
-        <dt>Primary</dt><dd>{frame?.selection.instrument_id ?? 'unavailable'}</dd>
-      </dl>
+        <dt>Primary instrument</dt><dd>{frame?.selection.instrument_id ?? 'unavailable'}</dd>
+      </dl></details>
     </div>
     <form className="event-window-form" onSubmit={event => {
       event.preventDefault();
@@ -198,21 +189,25 @@ export function EventDocket({ active, onClose, canOpenLens, onLens, onStageSeek 
         <h3>Bookmarks · {pins?.items.length ?? 0}/2</h3>
         <button type="button" disabled={!pins?.items.length} onClick={() => { setBookmarks(null); setBookmarkError(null); }}>Clear bookmarks</button>
       </header>
-      <p className="event-docket-policy">Memory only · two exact rows · 256 KiB total. Bookmarks survive filters and explicit window reads; window reads clear selection. Owner, clock, metadata or lost admission revoke them. No automatic read or seek.</p>
+      <p className="event-docket-policy">Stage fills Seek delivery only; press Seek to reconstruct. Memory only · two exact rows · 256 KiB total; no automatic read or seek.</p>
       {!pins?.items.length && <p className="event-docket-policy">Select an admitted replay event, then Bookmark selected event.</p>}
       {bookmarkError && <p role="alert">{bookmarkError}</p>}
       {!!pins?.items.length && <>
-        <p className="event-docket-policy">{pins.items.length === 2 ? 'Compare exact rows' : 'Bookmark another row to compare'} · independent observations, not a time-aligned snapshot. No inferred price change, elapsed time, continuity or analytical eligibility across gaps, clocks, segments or metadata versions.</p>
-        <p className="event-docket-policy">Stage fills the existing Seek delivery only. Press Seek explicitly to reconstruct; bookmarks never read history or move the replay clock.</p>
         <div className="event-pin-comparison" role="group" aria-label="Bookmarked event comparison">
           {pins.items.map((pin, index) => {
             const row = pin.row, event = row.envelope;
-            const description = describeTraderEvent(event, instrument), nativeUnits = eventUnits(event, instrument);
+            const description = describeEvent(event, instrument);
             const readStatus = eventPinReadStatus(pin, sample);
             return <article className="event-pin" key={`${row.delivery}:${row.nativePosition}`}
               aria-label={`Bookmark ${index + 1}`} data-testid="event-bookmark">
               <header className="event-pin-heading">
                 <h3>{index + 1} · D{row.delivery} · {description.kind}</h3>
+              </header>
+              <EventObservation row={row} scope={pin.scope} instrument={instrument} description={description} presentation="pinned"
+                evidence={<>
+                  <dt>Original window coverage</dt><dd>D{pin.window.start}–D{pin.window.end} · {pin.complete ? 'read complete' : 'partial read'} · examined {pin.examined ? `D${pin.examined}` : 'none'} · complete through {pin.completeThrough ? `D${pin.completeThrough}` : 'none'}</dd>
+                </>}>
+                {!pin.complete && <p className="event-pin-warning">Original window: partial read · complete through {pin.completeThrough ? `D${pin.completeThrough}` : 'none'}; missing events unknown.</p>}
                 <div className="event-docket-actions">
                   <button type="button" disabled={!frame?.replay || !actionReady || mutationUnavailable}
                     onClick={() => {
@@ -225,29 +220,11 @@ export function EventDocket({ active, onClose, canOpenLens, onLens, onStageSeek 
                     setBookmarkError(null);
                   }}>Remove</button>
                 </div>
-              </header>
-              <p>{description.summary}</p>
+              </EventObservation>
               {filter !== 'all' && filter !== description.kind && <p className="event-pin-warning">Outside current event filter.</p>}
               {readStatus === 'outside-window' && <p className="event-pin-warning">Outside the currently retained read window.</p>}
               {readStatus === 'beyond-examined' && <p className="event-pin-warning">Not retained by the current read: requested delivery was not examined.</p>}
               {readStatus === 'not-retained' && <p className="event-pin-warning">Not retained by the current read: delivery examined, but this exact event is absent from retained rows.</p>}
-              {description.boundary && <p className="event-pin-warning">Native boundary evidence; do not join observations across it.</p>}
-              <dl>
-                <dt>Delivery / native position</dt><dd>D{row.delivery} / {row.nativePosition + 1}</dd>
-                <dt>Ordinal / event index</dt><dd>{event.ingest_ordinal} / {event.event_index}</dd>
-                <dt>Event / admission clock</dt><dd>{event.clock_id ?? 'unknown'} / {pin.scope.clockId}{event.clock_id !== pin.scope.clockId ? ' · different clocks; no subtraction' : ''}</dd>
-                <dt>Receive wall / monotonic (ns)</dt><dd>{event.receive_wall_ns ?? 'unknown'} / {event.receive_mono_ns ?? 'unknown'}</dd>
-                <dt>Exchange wall (ns) / kind</dt><dd>{event.exchange_event_wall_ns ?? 'unknown'} / {event.exchange_time_kind ?? 'unknown'}</dd>
-                <dt>Terminal session / generation</dt><dd>{pin.scope.sessionId} / {pin.scope.generation}</dd>
-                <dt>Source / identity</dt><dd>{pin.scope.sourceId} / {pin.scope.sourceIdentity}</dd>
-                <dt>Source session / segment</dt><dd>{event.session_id} / {event.segment_id}</dd>
-                <dt>Stream / connection / epoch</dt><dd>{event.stream_id} / {event.connection_id} / {event.connection_epoch}</dd>
-                <dt>Metadata / source mode</dt><dd>{event.instrument_metadata_version} / {event.source_mode}</dd>
-                <dt>Price / quantity / settlement units</dt><dd>{nativeUnits.price} / {nativeUnits.quantity} / {nativeUnits.settlement}</dd>
-                <dt>Singleton coverage</dt><dd>{row.singletonComplete ? 'Complete singleton response' : 'Partial singleton; missing events unknown'}</dd>
-                <dt>Original window coverage</dt><dd>D{pin.window.start}–D{pin.window.end} · {pin.complete ? 'read complete' : 'partial read'} · examined {pin.examined ? `D${pin.examined}` : 'none'} · complete through {pin.completeThrough ? `D${pin.completeThrough}` : 'none'}</dd>
-                <dt>Market / analytical coverage</dt><dd>Unknown. Read completion is not market completeness, continuity or per-event analytical eligibility.</dd>
-              </dl>
               {pin.reason && <p className="event-pin-warning">{describeEventReadReason(pin.reason)}</p>}
               <ExactDisclosure label="Exact bookmarked event envelope" active={active && visible} testId="exact-bookmarked-envelope" value={() => event} />
               <ExactDisclosure label="Exact bookmark attribution and coverage" active={active && visible} value={() => ({
@@ -261,6 +238,10 @@ export function EventDocket({ active, onClose, canOpenLens, onLens, onStageSeek 
           })}
         </div>
       </>}
+      <details className="event-docket-policy"><summary>Bookmark retention and comparison evidence</summary>
+        <p>Bookmarks survive filters and explicit window reads; window reads clear selection. Owner, clock, metadata or lost admission revoke them. Bookmarks never read history or move the replay clock.</p>
+        <p>Compare exact rows · independent observations, not a time-aligned snapshot. No inferred price change, elapsed time, continuity or analytical eligibility across gaps, clocks, segments or metadata versions.</p>
+      </details>
     </section>
     {sample && <>
       <div className="event-docket-scope">
@@ -282,18 +263,17 @@ export function EventDocket({ active, onClose, canOpenLens, onLens, onStageSeek 
               aria-label={`Delivery ${row.delivery} ${description.kind} ordinal ${row.envelope.ingest_ordinal} event ${row.envelope.event_index}`}
               aria-pressed={index === selectedIndex} onClick={() => setSelection({ window: sample.window, index })}>
               <span className="event-row-identity"><strong>D{row.delivery}</strong><b>{description.kind}</b><span>{row.envelope.key.channel}</span></span>
-              <span className="event-row-summary">{description.summary}</span>
-              <span className="event-row-order">Ordinal {row.envelope.ingest_ordinal} · native event index {row.envelope.event_index}{!row.singletonComplete ? ' · partial singleton' : ''}</span>
+              <EventObservation row={row} scope={sample.scope} instrument={instrument} description={description} presentation="row" />
             </button>
           </li>)}
         </ol>
-        {selected && described && units && <section className="event-docket-detail" aria-label="Selected event envelope"
+        {selected && described && <section className="event-docket-detail" aria-label="Selected event envelope"
           key={`${selected.delivery}:${selected.nativePosition}`}
           data-delivery={selected.delivery} data-event-index={selected.envelope.event_index}>
           <h3>Selected D{selected.delivery} · {described.kind}</h3>
           {selectedOutsideFilter && <p className="event-selection-note">Outside the current event filter.</p>}
-          <p>{described.summary}</p>
           <p className="event-selection-context">Selected event D{selected.delivery} · current admission {nativeDelivery !== undefined ? `D${nativeDelivery}` : 'unavailable'}. Current book and historical candles are separate evidence; no chart selection or clock alignment is implied.</p>
+          <EventObservation row={selected} scope={sample.scope} instrument={instrument} description={described} presentation="selected">
           <div className="event-docket-actions">
             <button type="button" disabled={!frame?.replay || !actionReady || mutationUnavailable}
               onClick={() => { if (actionReady && document.visibilityState === 'visible' && sampleIsAdmitted(sample, scope) && !terminal.busy) onStageSeek(selected.delivery); }}>Stage delivery for seek</button>
@@ -309,28 +289,9 @@ export function EventDocket({ active, onClose, canOpenLens, onLens, onStageSeek 
             <button type="button" disabled={!canOpenLens || !readReady || mutationUnavailable} onClick={() => onLens('resting')}>Inspect Resting</button>
             <button type="button" disabled={!canOpenLens || !readReady || mutationUnavailable} onClick={() => onLens('executed')}>Inspect Executed</button>
           </div>
-          <p className="event-docket-policy">Stage fills Seek delivery only; press Seek to reconstruct. Inspect opens the current primary, not this event.</p>
           {!frame?.replay && <p>Replay seek is unavailable for this owner.</p>}
           {!canOpenLens && <p>Analytical lenses are unavailable for the current presentation.</p>}
-          <dl>
-            <dt>Delivery attribution</dt><dd>Singleton D{selected.delivery} · native position {selected.nativePosition + 1}</dd>
-            <dt>Native receive order</dt><dd>Ordinal {selected.envelope.ingest_ordinal} · event index {selected.envelope.event_index}</dd>
-            <dt>Generation</dt><dd>{sample.scope.generation}</dd>
-            <dt>Event clock</dt><dd>{selected.envelope.clock_id ?? 'unavailable'}{selected.envelope.clock_id !== sample.scope.clockId ? ' · differs from admission clock; no cross-clock subtraction' : ''}</dd>
-            <dt>Price / quantity / settlement units</dt><dd>{units.price} / {units.quantity} / {units.settlement}</dd>
-          </dl>
-          {described.boundary && <p>Native boundary evidence. Inspect its exact reason and stream scope; do not join analytical history across it by timestamp alone.</p>}
-          <details><summary>Event provenance and eligibility</summary>
-            <dl>
-              <dt>Source session / segment</dt><dd>{selected.envelope.session_id} / {selected.envelope.segment_id}</dd>
-              <dt>Terminal session / generation</dt><dd>{sample.scope.sessionId} / {sample.scope.generation}</dd>
-              <dt>Stream / connection / epoch</dt><dd>{selected.envelope.stream_id} / {selected.envelope.connection_id} / {selected.envelope.connection_epoch}</dd>
-              <dt>Metadata version / source mode</dt><dd>{selected.envelope.instrument_metadata_version} / {selected.envelope.source_mode}</dd>
-              <dt>Receive wall / monotonic (ns)</dt><dd>{selected.envelope.receive_wall_ns ?? 'unavailable'} / {selected.envelope.receive_mono_ns ?? 'unavailable'}</dd>
-              <dt>Exchange wall (ns) / kind</dt><dd>{selected.envelope.exchange_event_wall_ns ?? 'unavailable'} / {selected.envelope.exchange_time_kind ?? 'unavailable'}</dd>
-              <dt>Per-event analytical eligibility</dt><dd>Not reported by history. A normalized event is not proof of candle, profile or current-book eligibility.</dd>
-            </dl>
-          </details>
+          </EventObservation>
           <ExactDisclosure label="Exact key" active={active && visible} value={() => selected.envelope.key} />
           <ExactDisclosure label="Exact event envelope" active={active && visible} testId="exact-event-envelope" value={() => selected.envelope} />
           <ExactDisclosure label="Exact delivery attribution" active={active && visible} value={() => ({

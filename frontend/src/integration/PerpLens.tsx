@@ -3,7 +3,7 @@ import type { Instrument, QuoteLane, QuoteMonitor, QuoteRow } from '../api';
 import { quoteAt, quoteAge } from '../quote-model';
 
 type Ratio = { n: bigint; d: bigint };
-type Observation = { scope: string; lane: QuoteLane };
+type Observation = { scope: string; clockId?: string; lane: QuoteLane };
 
 function decimal(value: string | undefined): Ratio | null {
   if (value === undefined || !/^[+-]?\d+(?:\.\d*)?$/.test(value)) return null;
@@ -85,8 +85,10 @@ export function perpValues(lane: QuoteLane | null) {
 
 /** The caller supplies only the independently qualified quoteAt context, not book or trade data. */
 export function comparePerp(pin: Observation | null, current: Observation | null) {
-  if (!pin || !current || pin.scope !== current.scope) return null;
-  const elapsed = BigInt(current.lane.received_wall_ns) - BigInt(pin.lane.received_wall_ns);
+  if (!pin || !current || pin.scope !== current.scope
+    || !pin.clockId || pin.clockId !== current.clockId || pin.lane.channel !== current.lane.channel
+    || !pin.lane.received_mono_ns || !current.lane.received_mono_ns) return null;
+  const elapsed = BigInt(current.lane.received_mono_ns) - BigInt(pin.lane.received_mono_ns);
   if (elapsed <= 0n) return null;
   return {
     seconds: exact({ n: elapsed, d: 1000000000n }),
@@ -99,15 +101,17 @@ export function comparePerp(pin: Observation | null, current: Observation | null
 
 function Clocks({ lane, pinned = false }: { lane: QuoteLane | null; pinned?: boolean }) {
   return <dl className="perp-lens-clocks">
-    <div><dt>Receive wall · UTC ns</dt><dd>{lane?.received_wall_ns ?? '—'}</dd></div>
+    <div><dt>Receive wall · UTC ns</dt><dd data-perp-current-wall={!pinned ? '' : undefined}>{lane?.received_wall_ns ?? '—'}</dd></div>
     <div><dt>Exchange · UTC ns</dt><dd>{lane?.exchange_ns ?? 'Not supplied'}</dd></div>
     <div><dt>{pinned ? 'Context age at pin' : 'Context observation age'}</dt><dd>{lane ? quoteAge(lane) : 'Unavailable'}</dd></div>
+    <div><dt>Receive monotonic · ns</dt><dd data-perp-current-mono={!pinned ? '' : undefined}
+      data-perp-pin-mono={pinned ? '' : undefined}>{lane?.received_mono_ns ?? 'Not supplied'}</dd></div>
   </dl>;
 }
 
-export function PerpLens({ scope, lane, contextAt, base, quote, symbol, reason, synthetic }: {
-  scope: string; lane: QuoteLane | null; contextAt: (now: number) => QuoteLane | null;
-  base: string; quote: string; symbol: string; reason: string | null; synthetic: boolean;
+export function PerpLens({ scope, clockId, lane, contextAt, base, quote, settlement, symbol, reason, synthetic }: {
+  scope: string; clockId?: string; lane: QuoteLane | null; contextAt: (now: number) => QuoteLane | null;
+  base: string; quote: string; settlement: string | null; symbol: string; reason: string | null; synthetic: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [pin, setPin] = useState<Observation | null>(null);
@@ -130,9 +134,10 @@ export function PerpLens({ scope, lane, contextAt, base, quote, symbol, reason, 
   // Closed lenses track qualification only: no rational reduction or observation-row allocation.
   if (!open) return launcher;
   const values = perpValues(lane);
-  const previous = pin?.scope === scope ? pin : null;
+  const previous = pin?.scope === scope && pin.clockId === clockId ? pin : null;
   const old = perpValues(previous?.lane ?? null);
-  const comparison = comparePerp(previous, lane ? { scope, lane } : null);
+  const comparison = comparePerp(previous, lane ? { scope, clockId, lane } : null);
+  const clockEvidence = !!clockId && !!lane?.received_mono_ns && !!previous?.lane.received_mono_ns;
   const fields = [
     { name: 'Mark', field: 'mark', current: lane?.mark, pinned: previous?.lane.mark, unit: quote },
     { name: 'Oracle', field: 'oracle', current: lane?.oracle, pinned: previous?.lane.oracle, unit: quote },
@@ -152,12 +157,13 @@ export function PerpLens({ scope, lane, contextAt, base, quote, symbol, reason, 
       onKeyDown={event => { if (event.key === '/') event.stopPropagation(); }}
       onCancel={event => { event.preventDefault(); dismiss(); }} onClose={dismiss}>
       <header><div><p className="perp-lens-eyebrow">Hyperliquid · default perpetual{synthetic ? ' · synthetic display' : ''}</p>
-        <h2 id={title}>Perp lens</h2><p>{symbol} · native context only · same-session comparison</p></div>
+        <h2 id={title}>Perp lens</h2><p>{symbol} · native context only · same-session comparison</p>
+        <p>Quotes: {quote} · Settlement: {settlement ?? 'unknown'} · no currency conversion</p></div>
         <button type="button" autoFocus onClick={dismiss} aria-label="Close Perp lens">Close</button></header>
       <div className="perp-lens-status" role="status" data-state={lane ? 'current' : 'unavailable'}>
         {unavailable ?? 'Independently current context · missing fields remain unavailable'}
       </div>
-      <section aria-label="Current context clocks"><Clocks lane={lane} /></section>
+      <section aria-label="Current context clocks" data-perp-scope={scope} data-perp-clock-id={clockId}><Clocks lane={lane} /></section>
       <div className="perp-lens-table" role="region" aria-label="Native perpetual observations" tabIndex={0}>
         <table><thead><tr><th scope="col">Observation</th><th scope="col">Current</th>{previous && <th scope="col">Historical pin</th>}<th scope="col">Units / context</th></tr></thead>
           <tbody>{fields.map(field => <tr key={field.field} className={field.bp ? 'perp-lens-key' : undefined}><th scope="row">{field.name}</th>
@@ -166,17 +172,21 @@ export function PerpLens({ scope, lane, contextAt, base, quote, symbol, reason, 
             <td>{field.unit}</td></tr>)}</tbody></table>
       </div>
       <p className="perp-lens-note">≈ rounded to 0.01 bp; signed &lt;0.01 is nonzero. Exact values expand beside each metric.</p>
+      <p className="perp-lens-note">Funding: raw-rate interval unknown; payment every 1h (documented). No annualization or realized cashflow.</p>
       <section className="perp-lens-comparison" aria-label="Pinned observation comparison">
         <div className="perp-lens-actions"><h3>Observation change</h3>
           <button type="button" disabled={!lane} onClick={() => {
             const current = contextAt(performance.now());
-            if (current) setPin({ scope, lane: current });
+            if (current) setPin({ scope, clockId, lane: current });
           }}>{previous ? 'Replace pin with current' : 'Pin current observation'}</button>
           <button type="button" disabled={!previous} onClick={() => setPin(null)}>Reset pin</button></div>
-        {previous ? <><details className="perp-lens-pin-clocks"><summary>Pin clocks · receive wall ns <strong data-perp-pin-time>{previous.lane.received_wall_ns}</strong></summary>
+        {previous ? <><details className="perp-lens-pin-clocks" data-perp-scope={previous.scope} data-perp-clock-id={previous.clockId}><summary>Pin clocks · receive wall ns <strong data-perp-pin-time>{previous.lane.received_wall_ns}</strong></summary>
           <Clocks lane={previous.lane} pinned /></details>
-          {comparison ? <p data-perp-elapsed>{comparison.seconds} s between distinct receive observations; not continuous coverage.</p>
-            : <p>{lane ? 'Waiting for a distinct, later receive observation. Equal or regressed timestamps are not compared.' : 'Comparison blocked until current context is qualified.'}</p>}
+          {comparison ? <p data-perp-elapsed>{comparison.seconds} s between same-clock monotonic receipts; not continuous coverage.</p>
+            : <p>{!lane ? 'Comparison blocked until current context is qualified.'
+              : !clockEvidence ? 'Comparison unavailable: monitor clock identity or monotonic receipt is missing. No wall-clock fallback.'
+                : lane.channel !== previous.lane.channel ? 'Comparison unavailable: context channel changed.'
+                  : 'Waiting for a strictly later monotonic receipt. Equal or regressed monotonic timestamps are not compared.'}</p>}
           <dl className="perp-lens-deltas">
             <div><dt>Open interest change · {base} base</dt><dd data-perp-delta="open-interest">{comparison?.openInterest ?? '—'}</dd></div>
             <div key="oracle"><dt>Mark / oracle premium change</dt><dd data-perp-delta="oracle-premium"><BpMetric value={comparison?.oraclePremium} /></dd></div>
@@ -189,6 +199,7 @@ export function PerpLens({ scope, lane, contextAt, base, quote, symbol, reason, 
         <p>Premium = (mark / reference − 1) × 10,000 bp. Mark and reference must be positive; each reference qualifies independently. Index is shown only when observed, not as spot basis. Exact inspection preserves terminating decimals and reduced fractions; only the prominent bp display is rounded.</p>
         <p>Funding bp = raw rate × 10,000. Rate interval is not supplied by this lane. Payment: every 1h (documented Hyperliquid frequency), not an inferred rate interval, next-payment time or realized payment. No annualization.</p>
         <p>OI is base quantity, not repriced notional; unchanged OI remains zero even when mark moves. Zero OI and funding are valid observations. These observations do not identify longs, shorts, positioning intent or settlement. Age includes browser residency, not exchange-to-screen latency. Pins clear on close, source/session/generation, market, metadata or quote epoch changes.</p>
+        <p>Elapsed time uses strictly advancing monotonic receipts on the same monitor, configuration and channel. Wall and exchange times are provenance only; clock corrections cannot change elapsed time. Monitor clock: <span data-perp-monitor-id>{clockId ?? 'Not supplied'}</span>. Monitor identity or configuration changes clear pins.</p>
       </details>
       <footer>Native context only · local comparison · no persistence, extra watches or requests.</footer>
     </dialog>

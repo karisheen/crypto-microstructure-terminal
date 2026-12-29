@@ -147,6 +147,15 @@ are `t0 + k * 60s` for integers `k >= 1`, counted only when the frontier reaches
 them. Empty and unrelated deliveries can advance closure in an existing run,
 but do not refresh either channel.
 
+This frozen receive-clock policy is not a publication-time or consumer-availability
+policy. A receipt before a cutoff can be published after it. Optional recorded
+publication stamps retain their own local stage and clock scope; they do not
+prove that a downstream consumer had the evidence. Missing or incomparable stamps
+remain unavailable, not substituted receive times. A decision-time availability
+study would require separate evidence and a separately specified policy; neither
+that study nor a publication-highwater clock is implemented here. Preserve the
+original `native-depth-v1` audit rather than reinterpreting its cutoffs.
+
 At grid cutoff `c`, use the last admitted book with observation time strictly
 less than `c`; require `c - observation_time < 5s`. Close the cutoff before
 admitting any delivery at `c`, including all tied deliveries. Each minute uses
@@ -169,7 +178,12 @@ or sizes never supply tape evidence or native eligibility.
 The tape requirement is at least one admitted trade within the current segment
 before the window's closing cutoff, not one trade per second or per minute.
 Once tape has been observed, a later zero-trade minute can be supported; this
-does not prove that every exchange trade was captured.
+does not prove that every exchange trade was captured. In particular, a delivered
+zero count cannot distinguish a quiet market from a silently failed trade channel.
+The segment rule supplies no independent per-window health or certain-silence
+evidence. Hyperliquid supplies no reliable subscription-history marker:
+“nonhistory” means admitted without that flag, not proof that every print was a
+new post-subscription execution.
 
 The first origin always lacks the strict-before endpoint at `t0`: its baseline
 is excluded even if data arrive exactly at the anchor. Its label needs another
@@ -187,6 +201,13 @@ one pending origin. Completed means its label minute closed, not that the pair
 was supported. `excluded_origins = C - S` includes interrupted and pending
 origins. `paired_coverage = S / C` when `C > 0`, otherwise `null` (unavailable),
 not zero or a passing ratio. All reached warm-up and tail origins stay in `C`.
+This is an **anchored-run denominator, not entire-session coverage**: unanchored
+time, runs shorter than 60 seconds and unreached partial tails add no candidates.
+Repeated interruptions can therefore leave the ratio unchanged while excluding
+substantial session time. The receipt supplies neither a fixed whole-session
+window denominator nor elapsed-time loss accounting. Those separate diagnostics
+would be needed before interpreting support as session-wide availability; they
+are not implemented or silently added to this frozen policy.
 Independent exclusion counts use this same denominator and can overlap; their
 sum is not the excluded-origin count. Baseline quality is assessed for every
 reached origin, but `label_missing_book`, `label_stale_book` and
@@ -263,7 +284,13 @@ variance estimator.
 After the support gate below, fit a simple linear regression of
 `log(next_minute_variance + 1e-16)` on the four baseline features and an intercept
 using training data only; standardize predictors with training statistics.
-For fitted log prediction `eta`, use `h = max(exp(eta), 1e-16)`. Freeze the fitting
+For fitted log prediction `eta`, use `h = max(exp(eta), 1e-16)`. This remains a
+geometric-scale benchmark for the shifted label, not an estimate of conditional
+arithmetic mean variance. Expected QLIKE is minimized by the conditional
+arithmetic mean of its scored label, so exponentiating a fitted mean log alone
+does not target that optimum. No bias correction or training-only calibration
+is implemented or implied; any alternative would require a separately frozen
+comparison, not a silent change to this formula. Freeze the fitting
 and any rank-deficiency handling before validation. Compare with the identical
 model plus just one feature: the prior-minute sum of squared bid and ask residual
 depth changes divided by the 60-second duration. Require all residual pairs to
@@ -306,7 +333,10 @@ means only native eligibility plus at least one supported pair.
   Score paired QLIKE `y_score / h - log(y_score / h) - 1`, where
   `y_score = max(y, 1e-16)` and `h` is the floored prediction above. The observed
   label floor is for scoring only; report label/prediction floor counts and never
-  replace missing labels. Require **at least 2% lower held-out mean paired
+  replace missing labels. Near-zero labels are scored as the floor, so this
+  objective is not the unfloored variance target; disclose floor sensitivity
+  without retuning the frozen score on held-out outcomes.
+  Require **at least 2% lower held-out mean paired
   QLIKE loss**, relative to the baseline, and a **session-block 95% interval
   lower bound above zero** for the paired loss reduction. Resample whole sessions
   (group same-day sessions together), not individual origins; freeze the interval
@@ -315,6 +345,14 @@ means only native eligibility plus at least one supported pair.
   not an invitation to retune on the same test.
 - Passing is evidence for this narrow variance-forecast comparison only, not
   causality, execution profitability, live readiness or permission to trade.
+
+The minimum three independent test days is thin uncertainty support, not a
+guarantee of a reliable interval. An ordinary three-draw day-block bootstrap
+has only ten distinct day-count combinations; repeating draws does not add
+independent days. Treat minimum-size evidence as a pilot for uncertainty
+assessment, retain the frozen gate and seek stronger independent support before
+claiming significance. No bootstrap, fitting or new study infrastructure is
+implemented by this guidance.
 
 **Literature limits.** [Cont, Kukanov and Stoikov, arXiv:1011.6402, §2](https://arxiv.org/html/1011.6402v3#S2)
 defines best-quote event OFI and relates it to **contemporaneous** price changes;
