@@ -48,10 +48,8 @@
 .tape-detail-totals small { color: var(--text-secondary); font: 10px var(--font-ui, sans-serif); }
 .tape-detail-facts { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0 8px; min-height: 16px; color: var(--text-secondary); font-size: 10px; }
 .tape-detail-facts b { color: var(--text-primary); font-family: var(--font-mono, monospace); font-weight: 500; }
-.tape-detail-switch { display: flex; gap: 0; padding: 2px 6px; border-bottom: 1px solid var(--border); }
+.tape-detail-switch { display: flex; gap: 2px; padding: 2px 6px; border-bottom: 1px solid var(--border); }
 .tape-detail .tape-detail-switch button { min-height: 21px; padding: 1px 6px; font-size: 10px; }
-.tape-detail-switch button + button { margin-left: -1px; }
-.tape-detail-switch button[aria-pressed='true'] { position: relative; }
 .tape-detail-switch span { margin-left: 5px; font-family: var(--font-mono, monospace); }
 .tape-detail-price-grid { display: grid; grid-template-columns: minmax(76px, 1fr) minmax(55px, 70px) minmax(115px, 1.5fr) minmax(64px, .65fr); gap: 6px; align-items: center; }
 .tape-detail-print-grid { display: grid; grid-template-columns: 54px 55px minmax(110px, 1fr) minmax(110px, 1fr); gap: 6px; align-items: center; }

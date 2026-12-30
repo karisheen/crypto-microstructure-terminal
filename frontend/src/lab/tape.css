@@ -42,9 +42,7 @@
   background: var(--bg-active);
   border-color: var(--accent);
 }
-.flow-lab .lab-tape-panel .tape-modes { display: flex; flex: none; }
-.flow-lab .lab-tape-panel .tape-modes button + button { margin-left: -1px; }
-.flow-lab .lab-tape-panel .tape-modes button[aria-pressed='true'] { position: relative; }
+.flow-lab .lab-tape-panel .tape-modes { display: flex; flex: none; gap: 2px; }
 .flow-lab .lab-tape-panel .lab-tape-toolbar label { display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); white-space: nowrap; }
 .flow-lab .lab-tape-panel .tape-minimum input {
   width: 68px;
