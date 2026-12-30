@@ -30,32 +30,54 @@ function sampleClock(series: Series, t: bigint, anchor: bigint): string {
     === new Date(Number(anchor / 1_000_000n)).toISOString().slice(0, 10)
     ? timeLabel(series, t) : clock(series, t);
 }
-function pointStatus(point: LevelPoint): string {
-  return point.status === 'best' ? 'Best' : point.status === 'away' ? 'Away from best'
-    : point.status === 'other side' ? 'Other side at this price'
-      : point.status === 'not observed' ? 'Price not observed'
-        : point.status === 'outside depth' ? 'Outside supplied depth'
-          : point.status === 'price bin' ? 'Observed price bin'
-            : point.status === 'bin unavailable' ? 'Bin unavailable' : 'Ambiguous depth';
+function pointStatus(point: LevelPoint, side: BookSide, unit: string): string {
+  if (point.bin) {
+    const { low, high, size } = point.bin;
+    return `Observed price bin · ${side} [${low}, ${high}) · ${size} ${unit} aggregate`;
+  }
+  if (point.status === 'other side') return `Other side at this price · ${side === 'bid' ? 'ask' : 'bid'} only`;
+  const status = point.status === 'best' ? 'Best' : point.status === 'away' ? 'Away from best'
+    : point.status === 'not observed' ? 'Price not observed'
+      : point.status === 'outside depth' ? 'Outside supplied depth'
+        : point.status === 'price bin' ? 'Observed price bin'
+          : point.status === 'bin unavailable' ? 'Bin unavailable' : 'Ambiguous depth';
+  return `${status} · ${side}`;
 }
 function observedAge(book: Depth, anchor: bigint): string {
   return anchor >= book.observed ? elapsedLabel(anchor - book.observed) : 'Unavailable · observation is later than anchor';
 }
-function BookObservation({ series, point, side, anchor, label }: {
-  series: Series; point: LevelPoint | null; side: BookSide; anchor: bigint; label: string;
+function BookObservation({ series, point, trace, anchor, label }: {
+  series: Series; point: LevelPoint | null; trace: LevelTrace; anchor: bigint; label: string;
 }) {
   const unit = series.base ?? 'base';
+  const nativePrint = series.step !== null && trace.target.kind === 'print';
   return <div className="level-trace-observation">
     <div className="level-trace-observation-head"><strong>{label}</strong><span>{point ? sampleClock(series, point.book.t, anchor) : label === 'Later sample' ? 'No later sample' : 'No earlier sample'}</span></div>
     {point ? <>
-      <div className="level-trace-observation-value"><b>{size(point.size, unit)}</b><span>{pointStatus(point)} · {side} · {point.orders === null ? 'Orders unavailable' : `${point.orders} orders`}</span></div>
+      <div className="level-trace-observation-value">
+        {nativePrint && <small>Exact {trace.side} size</small>}
+        <b>{size(point.size, unit)}</b>
+        <span>{pointStatus(point, trace.side, unit)}{!nativePrint && ` · ${point.orders === null ? 'Orders unavailable' : `${point.orders} orders`}`}</span>
+      </div>
       <div className="level-trace-age">{(series.basis === 'mono' || point.book.observed !== point.book.t) && <>Source observation {sampleClock(series, point.book.observed, anchor)} · </>}age at {label === 'Earlier sample' ? 'selected event' : 'exclusive cutoff'} {observedAge(point.book, anchor)}</div>
-    </> : <div className="level-trace-muted">No comparable dated book observation; absence is not zero.</div>}
+    </> : <div className="level-trace-muted">Missing size is not zero.</div>}
   </div>;
 }
-function FlowSummary({ flow, unit, label, bounds }: { flow: LevelFlow; unit: string; label: string; bounds?: string }) {
+function intervalBounds(series: Series, { before, after, target }: LevelTrace, reservoir: boolean): string {
+  const start = before ? `After ${sampleClock(series, before.book.t, target.t)}`
+    : `From admitted start ${sampleClock(series, series.start, target.t)}`;
+  // Reservoir admits the inclusive millisecond playhead with a +1 ms exclusive limit.
+  const end = after ? `before ${sampleClock(series, after.book.t, target.t)}`
+    : reservoir ? `through playhead ${sampleClock(series, series.end - 1_000_000n, target.t)}`
+      : `before admitted cutoff ${sampleClock(series, series.end, target.t)}`;
+  return `${start} · ${end}`;
+}
+function FlowSummary({ flow, unit, label, bounds, includesPin }: {
+  flow: LevelFlow; unit: string; label: string; bounds?: string; includesPin?: boolean;
+}) {
   return <section className="level-trace-flow" role="region" aria-label={label}>
-    <div className="level-trace-section-head"><strong>{label}</strong><span>{flow.prints.length} observed prints</span></div>
+    <div className="level-trace-section-head"><strong>{label}</strong><span>{flow.prints.length} observed {flow.prints.length === 1 ? 'print' : 'prints'}</span></div>
+    {includesPin && <div className="level-trace-contained">Cumulative · includes timestamp total; do not add</div>}
     {bounds && <div className="level-trace-bounds">{bounds}</div>}
     <dl className="level-trace-flow-values">
       <div><dt>Sell</dt><dd>{size(flow.sell, unit)}</dd></div>
@@ -95,16 +117,17 @@ function PrintLedger({ series, prints, title }: { series: Series; prints: readon
 }
 function SampleTrail({ series, trace }: { series: Series; trace: LevelTrace }) {
   const points = trace.points.slice(-TRAIL_LIMIT);
+  const unit = series.base ?? 'base';
   return <details className="level-trace-disclosure"><summary>Admitted sample trail · {trace.points.length} samples</summary>
     <p className="level-trace-muted">Dated observations only; gaps, side flips, missing rows and stale endpoints do not describe a continuous path. Showing at most the latest {TRAIL_LIMIT} admitted samples.</p>
     <div className="level-trace-table-scroll" role="region" tabIndex={0} aria-label="Admitted book samples"><table><thead><tr>
-      <th scope="col">Sample / observation</th><th scope="col">{trace.side} size ({series.base ?? 'base'})</th><th scope="col">Status / touch</th>
+      <th scope="col">Sample / observation</th><th scope="col">{trace.grouped ? 'Bin' : 'Exact'} {trace.side} size ({unit})</th><th scope="col">{series.step === null ? 'Status / touch' : 'Bin status'}</th>
     </tr></thead><tbody>{points.map((point, index) => <tr key={`${point.book.ref}:${point.book.t}:${index}`}>
       <td>{clock(series, point.book.t)}<br/><small>Observed {clock(series, point.book.observed)} · age to cutoff {observedAge(point.book, series.end)}</small></td>
       <td>{point.size ?? missing}{point.orders !== null && <small><br/>{point.orders} orders</small>}</td>
-      <td>{pointStatus(point)}<small><br/>Bid {point.bestBid ?? missing} / ask {point.bestAsk ?? missing}
+      <td>{pointStatus(point, trace.side, unit)}{series.step === null && <small><br/>Bid {point.bestBid ?? missing} / ask {point.bestAsk ?? missing}
         {point.spread !== null && <> · spread {point.spread} {series.quote}</>}
-        {point.touchImbalance !== null && <> · touch imbalance {point.touchImbalance}</>}</small></td>
+        {point.touchImbalance !== null && <> · touch imbalance {point.touchImbalance}</>}</small>}</td>
     </tr>)}</tbody></table></div>
     {!points.length && <p className="level-trace-muted">No admitted book samples.</p>}
   </details>;
@@ -130,9 +153,10 @@ function Explanation({ trace, wide, unit }: { trace: LevelTrace; wide: boolean; 
   return <section className="level-trace-disclosure" ref={disclosure}>
     <button type="button" aria-label="Explain this event" aria-expanded={open} onClick={() => setOpen(!open)}>Explain this event</button>
     {explanation && <dl className="level-trace-explanation">
-      <div><dt>Observed</dt><dd>{explanation.observed}</dd></div>
-      <div><dt>Alternatives / unresolved</dt><dd>{explanation.unresolved}</dd></div>
-      <div><dt>What would decide</dt><dd>{explanation.needed}</dd></div>
+      <div><dt>Observed</dt> <dd>{explanation.observed}</dd></div>
+      {explanation.calculated !== null && <div><dt>Calculated</dt> <dd>{explanation.calculated}</dd></div>}
+      <div><dt>Unknown</dt> <dd>{explanation.unresolved}</dd></div>
+      <div><dt>Evidence needed</dt> <dd>{explanation.needed}</dd></div>
     </dl>}
   </section>;
 }
@@ -180,15 +204,7 @@ function TraceContent({ series, target, onClose, resolveDepth }: { series: Serie
   const reason = trace?.reasons ?? [];
   const synthetic = /synthetic/i.test(series.source);
   const reservoir = series.basis === 'utc' && !synthetic && /reservoir/i.test(series.source);
-  // Reservoir admits the inclusive millisecond playhead with a +1 ms exclusive limit.
-  const openBoundary = reservoir ? `through playhead ${timeLabel(series, series.end - 1_000_000n)}`
-    : `before admitted cutoff ${timeLabel(series, series.end)}`;
-  const intervalBounds = wide
-    ? earlier && later ? `Cumulative · After ${timeLabel(series, earlier.book.t)} · before ${timeLabel(series, later.book.t)}`
-      : earlier ? `Cumulative · After ${timeLabel(series, earlier.book.t)} ${openBoundary} · open interval`
-        : later ? `Cumulative · From admitted start ${timeLabel(series, series.start)} before ${timeLabel(series, later.book.t)} · no starting sample`
-          : `Cumulative · From admitted start ${openBoundary} · no book bracket`
-    : undefined;
+  const aligned = side === 'bid' ? 'sells' : 'buys';
   return <aside className="level-trace" aria-label="Level investigation">
     <div className="level-trace-anchor">
       <div className="level-trace-top"><span>Level investigation · {series.symbol}{trace && ' · records below ↓'}</span><button type="button" onClick={onClose}>Back to events</button></div>
@@ -212,23 +228,24 @@ function TraceContent({ series, target, onClose, resolveDepth }: { series: Serie
       : trace === null ? <p className="level-trace-prompt">This price and timestamp are no longer admitted in this source window. Return to events and pin an admitted level.</p>
         : <>
           {target.kind === 'print' && <FlowSummary flow={trace.narrow} unit={unit} label="At timestamp · exact price" />}
-          {wide && <FlowSummary flow={trace.wider} unit={unit} bounds={intervalBounds} label={intervalLabel} />}
+          {wide && <FlowSummary flow={trace.wider} unit={unit} bounds={intervalBounds(series, trace, reservoir)}
+            label={intervalLabel} includesPin={target.kind === 'print'} />}
           <section className="level-trace-book" aria-label="Dated book evidence">
             <div className="level-trace-section-head"><strong>{!wide ? 'Closest strictly earlier book' : bracketed ? 'Dated book bracket' : 'Incomplete book bracket'}</strong><span>Observed, not a continuous quote</span></div>
             <div className="level-trace-endpoints">
-              <BookObservation series={series} point={visibleEarlier} side={side} anchor={target.t} label="Earlier sample" />
-              {wide && <BookObservation series={series} point={later} side={side} anchor={series.end}
+              <BookObservation series={series} point={visibleEarlier} trace={trace} anchor={target.t} label="Earlier sample" />
+              {wide && <BookObservation series={series} point={later} trace={trace} anchor={series.end}
                 label={target.kind === 'print' && later ? `Later sample · ${elapsedLabel(later.book.t - target.t)} after pin` : 'Later sample'} />}
             </div>
             {target.kind === 'print' && !wide && earlier && !visibleEarlier && <p className="level-trace-prompt">Prior sample's source observation is at or after the pin; not a strictly earlier observation.</p>}
-            {tied && <p className="level-trace-tied">{tied.book.observed === target.t ? 'Book observed at the pin' : 'Book sampled at the pin'} · sample {sampleClock(series, tied.book.t, target.t)}{tied.book.observed !== tied.book.t && ` · receipt ${sampleClock(series, tied.book.observed, target.t)}`} · {size(tied.size, unit)} {pointStatus(tied)} · ordering with tied prints unresolved.</p>}
+            {tied && <p className="level-trace-tied">{tied.book.observed === target.t ? 'Book observed at the pin' : 'Book sampled at the pin'} · sample {sampleClock(series, tied.book.t, target.t)}{tied.book.observed !== tied.book.t && ` · receipt ${sampleClock(series, tied.book.observed, target.t)}`} · {series.step !== null && 'Exact size: '}{size(tied.size, unit)} · {pointStatus(tied, side, unit)} · ordering with tied prints unresolved.</p>}
             {wide && <div className="level-trace-math"><div><span>Displayed {side} change (later − earlier)</span><strong>{signed(trace.change)}{trace.change !== null && ` ${unit}`}</strong></div>
-              <div><span>Arithmetic residual (change + observed {side === 'bid' ? 'sells' : 'buys'})</span><strong>{signed(trace.residual)}{trace.residual !== null && ` ${unit}`}</strong></div>
-              <p>Non-causal arithmetic remainder ≠ measured refill, additions, cancellations or hidden liquidity.</p>
+              <div><span>Arithmetic residual (change + observed {aligned})</span><strong>{signed(trace.residual)}{trace.residual !== null && ` ${unit}`}</strong></div>
+              {trace.residual !== null && <p>Assumes observed interval {aligned} removed displayed {side} size.</p>}
             </div>}
-            <p className="level-trace-path">Path unknown · {wide && !bracketed ? 'the admitted evidence lacks a book endpoint.' : 'sampled endpoints do not reveal intermediate visits.'}</p>
-            {!wide && <p className="level-trace-muted">No later sample shown in At timestamp scope. Between samples opens the admitted bracket.</p>}
-            {wide && later === null && <p className="level-trace-prompt">No later sample · bracket still open; no later size, change or residual yet.</p>}
+            <p className="level-trace-path">Path unknown · {!wide ? 'a prior sample cannot establish size at the print.'
+              : !bracketed ? 'missing book endpoint.'
+                : 'no proof of refill, cancellation or hidden liquidity.'}</p>
           </section>
           <Explanation trace={trace} wide={wide} unit={unit} />
           {wide && reason.length > 0 && <ul className="level-trace-reasons" aria-label="Comparison limits">{reason.map((item, index) => <li key={`${index}:${item}`}>{item}</li>)}</ul>}
@@ -256,8 +273,10 @@ function TraceContent({ series, target, onClose, resolveDepth }: { series: Serie
                 <span className="level-trace-provenance">Continuity segment · {point.book.segment}</span>
               </>}
             </p>)}
-            <p>At timestamp counts all admitted prints at the pinned exact price and timestamp, including ties; the wider cumulative total uses observed prints at this price from the bounded interval, not the entire selected bucket. It includes the timestamp total when the pin is strictly inside those bounds: the two totals are not additive. With a missing book endpoint the subtotal reaches the admitted boundary, not an observed sample. Bid residual = displayed bid change + observed sells; ask residual = displayed ask change + observed buys. Only comparable adjacent samples and sufficiently continuous observed flow permit this remainder; it does not certify complete executions. A sample or print at a boundary cannot be ordered by timestamp alone.</p>
-            <p>Book sizes and order counts are reported at dated observations only. Native bins, unobserved rows, side flips, gaps and partial coverage cannot establish an exact resting queue or its path. Native receipt and sampling frontier are independently dated on the declared monotonic clock; each age describes its stated observation, not continuing availability.</p>
+            {target.kind === 'print' && <p>At timestamp counts every admitted print at the pinned price and time, including ties. Between samples includes those prints, not the whole selected bucket.</p>}
+            <p>Interval totals exclude prints tied to either book boundary. A missing endpoint extends the count to the admitted limit, not an observed sample. Equal times do not establish order.</p>
+            <p>Residual = displayed {side} change + observed {aligned} in that interval, assuming those prints removed displayed size. It requires comparable adjacent samples and continuous observed flow, not proof of complete executions. It cannot identify additions, cancellations or hidden liquidity.</p>
+            <p>Sizes and order counts apply only at the dated observations. Missing rows are not zero.{series.basis === 'mono' && ' Receipt and sampling frontier are separate monotonic times; age refers to receipt.'}</p>
           </details>
         </>}
   </aside>;

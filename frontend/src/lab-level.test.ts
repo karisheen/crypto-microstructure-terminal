@@ -5,6 +5,7 @@ import { parseStudy, studyAt } from './history/study-model.ts';
 import { analyze } from './lab/model.ts';
 import type { Depth, Print, Series } from './lab/model.ts';
 import { studySeries } from './lab/sources.ts';
+import { makeDepthProjection } from './lab/depth-model.ts';
 import { traceLevel, suggestedSide } from './lab/level-model.ts';
 import type { LevelTarget, LevelTrace } from './lab/level-model.ts';
 import { explainEvent } from './lab/event-explanation.ts';
@@ -289,10 +290,151 @@ test('native print anchors never equate an exact price to a bin edge or erase se
     assert.equal(result.narrow.sell, '0.4');
     assert.equal(result.before?.size, null);
     assert.equal(result.after?.size, null);
+    assert.deepEqual(result.before?.bin, { low: price, high: '37.5', size: '2.3' });
+    assert.deepEqual(result.after?.bin, { low: price, high: '37.5', size: '2' });
     assert.equal(result.before?.book.t, NS);
     assert.equal(result.before?.book.observed, NS - MS);
     withheld(result, true);
   }
+});
+
+test('native exact prints distinguish adjacent sub-Number bins and keep side totals separate from queues', () => {
+  const low = '9007199254740993.00000001', edge = '9007199254740993.00000002', high = '9007199254740993.00000003';
+  const sample = book(1, '0', {
+    bids: [[low, '4', 9], [edge, '0', 1]], asks: [[low, '0'], [edge, '8']],
+    grid: { low, high, bestBid: null, bestAsk: null, partial: false },
+  });
+  for (const [at, expectedLow, expectedHigh, bid, ask] of [
+    ['9007199254740993.000000019999', low, edge, '4', '0'],
+    [`${edge}00`, edge, high, '0', '8'],
+  ] as const) {
+    const input = series({ basis: 'mono', step: '1e-8', books: [sample], prints: [print(5, '1', 'sell', at)] });
+    for (const side of ['bid', 'ask'] as const) {
+      const result = trace(input, { ...target, price: at }, side);
+      assert.deepEqual(result.before?.bin, { low: expectedLow, high: expectedHigh, size: side === 'bid' ? bid : ask });
+      assert.deepEqual([result.before?.size, result.before?.orders, result.before?.opposite], [null, null, null]);
+      withheld(result, true);
+    }
+  }
+});
+
+test('native exact prints withhold missing, out-of-grid or contradictory projected bins', () => {
+  const grid = { low: '37', high: '37.5', bestBid: null, bestAsk: null, partial: true };
+  for (const [patch, status] of [
+    [{ bids: [[price, '7']] }, 'bin unavailable'],
+    [{ grid: { ...grid, high: price }, bids: [[price, '7']] }, 'bin unavailable'],
+    [{ grid, bids: [['37.3', '7']] }, 'bin unavailable'],
+    [{ grid, bids: [['37.2', '7']] }, 'ambiguous'],
+    [{ grid, bids: [[price, '-1']] }, 'ambiguous'],
+    [{ grid, bids: [[price, '7'], ['37.2500', '0']] }, 'ambiguous'],
+    [{ grid, bids: [['37.2', '7'], [price, '0']] }, 'ambiguous'],
+  ] as const) {
+    const sample = book(1, '0', { asks: [[price, '2']], ...patch });
+    const at = '37.375';
+    const input = series({ basis: 'mono', step: '0.25', books: [sample], prints: [print(5, '1', 'sell', at)] });
+    const result = trace(input, { ...target, price: at });
+    assert.deepEqual([result.before?.status, result.before?.bin, result.before?.size], [status, undefined, null]);
+    withheld(result, true);
+  }
+});
+
+test('partial native bins reject contradictory edges and quantities for both anchor kinds', () => {
+  const grid = { low: '99', high: '102', bestBid: null, bestAsk: null, partial: true };
+  for (const [bids, edge, at] of [
+    [[['99.2', '2', 3]], '99.2', '99.5'],
+    [[['99.2', '2'], ['99', '3']], '99.2', '99.5'],
+    [[['99', '3'], ['99.2', '2']], '99', '99.1'],
+    [[['99.8', '2'], ['100', '3']], '100', '100.9'],
+    [[['99', '2'], ['99.00', '0']], '99', '99.5'],
+    [[['99', '-0.1', 4]], '99', '99.5'],
+  ] as const) {
+    const sample = book(1, '0', { grid, bids, asks: [['100', '0']] });
+    const input = series({ basis: 'mono', step: '1', books: [sample], prints: [print(5, '1', 'sell', at)] });
+    for (const pin of [bookTarget(sample, edge), { ...target, price: at }]) {
+      const result = trace(input, pin);
+      const point = result.points[0]!;
+      assert.deepEqual([point.status, point.size, point.orders, point.bin], ['ambiguous', null, null, undefined]);
+      withheld(result, true);
+    }
+    const ask = trace(input, bookTarget(sample, '100', 'ask'), 'ask');
+    assert.deepEqual([ask.after?.status, ask.after?.size, ask.after?.opposite], ['price bin', '0', null]);
+  }
+});
+
+test('partial native alignment is exact at large offsets and requires a positive bin width', () => {
+  const low = '9007199254740993.00000001', edge = '9007199254740993.00000003', high = '9007199254740993.00000005';
+  const grid = { low, high, bestBid: null, bestAsk: null, partial: true };
+  for (const [step, price, status] of [
+    ['2e-8', edge, 'price bin'],
+    ['2e-8', '9007199254740993.00000002', 'ambiguous'],
+    ['0', edge, 'bin unavailable'],
+    ['-2e-8', edge, 'bin unavailable'],
+  ] as const) {
+    const sample = book(1, '0', { grid, bids: [[price, '0']], asks: [] });
+    const input = series({ basis: 'mono', step, books: [sample], prints: [print(5, '1', 'sell', price)] });
+    const grouped = trace(input, bookTarget(sample, price));
+    const exact = trace(input, { ...target, price });
+    assert.deepEqual([grouped.after?.status, exact.before?.status], [status, status]);
+    assert.equal(grouped.after?.size, status === 'price bin' ? '0' : null);
+    assert.deepEqual(exact.before?.bin, status === 'price bin' ? { low: edge, high, size: '0' } : undefined);
+    withheld(grouped, true);
+    withheld(exact, true);
+  }
+});
+
+test('clipped native edges can contradict a displayed bin without invalidating other coverage', () => {
+  const grid = { low: '1', high: '130', bestBid: null, bestAsk: null, partial: true };
+  const bids = Array.from({ length: 128 }, (_, index) => [String(index + 1), '1', 3] as const);
+  const asks = [['1', '0']] as const;
+  const first = book(1, '0', { grid, bids: [...bids, ['129', '41']], asks });
+  for (const edge of ['1.00', '1.75']) {
+    const last = book(9, '0', { grid, bids: [...bids, [edge, '41']], asks });
+    const input = series({ basis: 'mono', step: '1', books: [first, last], prints: [print(5, '1', 'sell', '1.5')] });
+    const exact = trace(input, { ...target, price: '1.5' });
+    assert.deepEqual(exact.before?.bin, { low: '1', high: '2', size: '1' });
+    assert.deepEqual([exact.after?.status, exact.after?.bin, exact.after?.size], ['ambiguous', undefined, null]);
+    withheld(exact, true);
+
+    const grouped = trace(input, bookTarget(last, '1'));
+    assert.deepEqual([grouped.before?.size, grouped.before?.orders, grouped.before?.opposite], ['1', 3, '0']);
+    assert.deepEqual([grouped.after?.status, grouped.after?.size, grouped.after?.orders, grouped.after?.opposite],
+      ['ambiguous', null, null, '0']);
+    withheld(grouped, true);
+    const ask = trace(input, bookTarget(last, '1', 'ask'), 'ask');
+    assert.deepEqual([ask.after?.status, ask.after?.size, ask.after?.opposite], ['price bin', '0', null]);
+  }
+});
+
+test('native print and book pins cannot recover an omitted bid from raw depth or a projected zero ask', () => {
+  const bids = Array.from({ length: 129 }, (_, index) => [String(index + 1), '41'] as const);
+  const grid = { low: '1', high: '130', bestBid: null, bestAsk: null, partial: true };
+  const first = book(1, '41', { bids, asks: [['129', '0']], grid });
+  const last = book(9, '0', { bids: [['129', '0']], asks: [], grid });
+  const input = series({ basis: 'mono', step: '1', books: [first, last], prints: [print(5, '1', 'sell', '129.5')] });
+  const resolve = makeDepthProjection(input);
+  const sample = resolve(input).samples[0]!;
+  assert.equal(sample.omitted, 1);
+  assert.equal(sample.lookup.has('bid:129'), false);
+  assert.equal(sample.lookup.get('ask:129')?.size, '0');
+  assert.equal(traceLevel(input, bookTarget(first, '129'), 'bid', resolve), null);
+
+  const grouped = traceLevel(input, bookTarget(last, '129'), 'bid', resolve);
+  assert.ok(grouped);
+  assert.deepEqual([grouped.before?.status, grouped.before?.size, grouped.before?.opposite],
+    ['bin unavailable', null, '0']);
+  assert.deepEqual([grouped.after?.status, grouped.after?.size], ['price bin', '0']);
+  withheld(grouped, true);
+
+  const exact = traceLevel(input, { ...target, price: '129.5' }, 'bid', resolve);
+  assert.ok(exact);
+  assert.deepEqual([exact.before?.status, exact.after?.status], ['bin unavailable', 'price bin']);
+  assert.equal(exact.before?.bin, undefined);
+  assert.deepEqual(exact.after?.bin, { low: '129', high: '130', size: '0' });
+  assert.deepEqual([exact.before?.size, exact.after?.size, exact.narrow.sell], [null, null, '1']);
+  withheld(exact, true);
+  const observed = explainEvent(exact, true, 'lots').observed;
+  assert.doesNotMatch(observed, /41 lots/);
+  assert.doesNotMatch(observed, /no reported native bid bin/i);
 });
 
 test('native book anchors expose a half-open bin, never an exact-level residual', () => {
@@ -302,6 +444,7 @@ test('native book anchors expose a half-open bin, never an exact-level residual'
   const result = trace(input, bookTarget(books[1]!));
   assert.equal(result.grouped, true);
   assert.equal(result.high, '37.5');
+  assert.deepEqual([result.before?.bin, result.after?.bin], [undefined, undefined]);
   assert.deepEqual([result.before?.size, result.after?.size, result.wider.sell, result.wider.prints.length], ['2.3', '2', '0.3', 2]);
   assert.equal(result.narrow.volume, null);
   withheld(result, true);

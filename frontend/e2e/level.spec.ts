@@ -201,6 +201,7 @@ test('an exact BTC price keeps the timestamp and sample-interval arithmetic sepa
   const wider = panel.getByRole('region', { name: 'No bracket · same exact price', exact: true });
   await expect(narrow).toContainText('3 observed prints');
   await expect(wider).toContainText('5 observed prints');
+  await expect(wider).toContainText('includes timestamp total; do not add');
   await expect(quantity(wider, 'Sell')).toHaveText('1.24736 BTC');
   await expect(panel).toContainText('1.23817');
   await expect(panel).toContainText('No later sample');
@@ -234,6 +235,8 @@ test('an exact BTC price keeps the timestamp and sample-interval arithmetic sepa
   await expect(book).toContainText('-0.8978 BTC');
   await expect(book).toContainText('Arithmetic residual (change + observed sells)');
   await expect(book).toContainText('+0.34956 BTC');
+  await expect(book.locator('.level-trace-math')).toContainText('Assumes observed interval sells removed displayed bid size');
+  await expect(book.locator('.level-trace-path')).toContainText('no proof of refill');
   await expect(panel).toContainText(/sample|snapshot|observed/i);
   await expect(panel).toContainText(/age/i);
   await expect(panel).toContainText(/sampled|path|intervening/i);
@@ -418,6 +421,7 @@ test.describe('mobile exact-price lesson containment', () => {
     await reveal(narrow);
     await expect(quantity(narrow, 'Sell')).toHaveText('1.23817 BTC');
     await reveal(wider);
+    await expect(wider).toContainText('includes timestamp total; do not add');
     await expect(quantity(wider, 'Sell')).toHaveText('1.24736 BTC');
     for (const [label, time, amount] of [
       ['Earlier sample', '04:08:00.021', '2.0026 BTC'],
@@ -429,6 +433,10 @@ test.describe('mobile exact-price lesson containment', () => {
       await expect(observation).toContainText(amount);
     }
 
+    const math = panel.locator('.level-trace-math');
+    await reveal(math);
+    await expect(math.locator('strong')).toHaveText(['-0.8978 BTC', '+0.34956 BTC']);
+    await expect(math).toContainText('Assumes observed interval sells removed displayed bid size');
     const toggle = panel.getByRole('button', { name: 'Compare synthetic paths', exact: true });
     await click(toggle);
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -643,11 +651,24 @@ test('the real ETH book tied to pinned prints is visible but cannot establish ev
   await expect(book).toContainText('04:07:00.054');
   await expect(book).toContainText('131.148 ETH');
   await expect(book).toContainText(/tie|simultaneous|same timestamp/i);
+  const explain = panel.getByRole('button', { name: 'Explain this event', exact: true });
+  const explanation = panel.locator('.level-trace-explanation');
+  const checkTie = async () => {
+    await explain.click();
+    await expect(quantity(explanation, 'Observed')).toContainText('0.0096 ETH bought');
+    await expect(quantity(explanation, 'Calculated')).toHaveCount(0);
+    const unknown = quantity(explanation, 'Unknown');
+    await expect(unknown).toContainText(/same|share|coincid|tied|simultaneous/i);
+    await expect(unknown).toContainText(/order|sequence|which came first/i);
+    await explain.click();
+  };
+  await checkTie();
   await panel.getByRole('button', { name: 'Between samples', exact: true }).click();
   await expect(book).toContainText('04:06:00.036');
   await expect(book).toContainText('04:08:00.021');
   await expect(book).toContainText('364.6315 ETH');
   await expect(book.locator('.level-trace-math > div > strong')).toHaveText(['Unavailable', 'Unavailable']);
+  await checkTie();
   await expect(selection(lab)).toContainText('04:07:00–04:07:10');
   await finish();
 });
@@ -655,10 +676,27 @@ test('the real ETH book tied to pinned prints is visible but cannot establish ev
 test('explanation, fixed-snapshot sweep and authored projection distinguish facts from unknowable paths', async ({ display }) => {
   const { lab, tape, detail, finish } = await historical(display.page, display.api);
   const panel = await pinB(lab, tape, detail);
-  await panel.getByRole('button', { name: 'Explain this event', exact: true }).click();
-  await expect(panel).toContainText('1.23817');
+  const explain = panel.getByRole('button', { name: 'Explain this event', exact: true });
+  const explanation = panel.locator('.level-trace-explanation');
+  const observed = quantity(explanation, 'Observed');
+  const calculated = quantity(explanation, 'Calculated');
+  await explain.click();
+  await expect(observed).toContainText('1.23817 BTC sold');
+  await expect(explanation).not.toContainText(/1\.24736|1\.1048|0\.34956/);
+  await expect(calculated).toHaveCount(0);
   await expect(panel).toContainText(/unresolved|cannot|unknown/i);
   await expect(panel).toContainText(/observ|needed|decide/i);
+  await explain.click();
+  await panel.getByRole('button', { name: 'Between samples', exact: true }).click();
+  await explain.click();
+  await expect(observed).toContainText('1.23817 BTC sold');
+  await expect(observed).toContainText('1.24736 BTC sold');
+  await expect(observed).not.toContainText(/residual|0\.34956|0\.8978/);
+  await expect(calculated).toContainText('0.8978 BTC');
+  await expect(calculated).toContainText('+0.34956 BTC');
+  await expect(quantity(explanation, 'Unknown')).toContainText(/not prove|cannot|unknown/i);
+  await explain.click();
+  await panel.getByRole('button', { name: 'At timestamp', exact: true }).click();
   await panel.getByRole('button', { name: 'Snapshot sweep', exact: true }).click();
   await expect(panel).toContainText('04:08:00.021');
   await expect(panel).toContainText('6.16114'); // Whole sell group, not the 64922 subtotal.

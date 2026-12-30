@@ -8,6 +8,8 @@ export type LevelTarget = { kind: 'print'; t: bigint; price: string }
   | { kind: 'book'; t: bigint; price: string; side: BookSide; ref: string };
 export interface LevelPoint {
   book: Depth; size: string | null; orders: number | null; opposite: string | null;
+  /** Enclosing native bucket for an exact print, never an exact-price queue. */
+  bin?: { low: string; high: string; size: string };
   status: 'best' | 'away' | 'other side' | 'not observed' | 'outside depth' | 'price bin' | 'bin unavailable' | 'ambiguous';
   bestBid: string | null; bestAsk: string | null; spread: string | null; touchImbalance: string | null;
 }
@@ -49,42 +51,92 @@ function distinct(levels: Depth['bids']): boolean {
   return true;
 }
 
+// Projected rows descend by lower edge.
+function firstAtOrBelow(rows: DepthSample['rows'], price: string): number {
+  let start = 0, end = rows.length;
+  while (start < end) {
+    const mid = (start + end) >>> 1;
+    if (compareDepth(rows[mid]!.price, price) > 0) start = mid + 1;
+    else end = mid;
+  }
+  return start;
+}
+
+function alignedEdge(price: string, low: string, step: string): boolean {
+  const [offset, fraction = ''] = addExact(price, negative(low)).split('.');
+  const [whole, decimals = ''] = addExact(step, '0').split('.');
+  const width = BigInt(whole! + decimals);
+  return width > 0n && fraction.length <= decimals.length
+    && BigInt(offset! + fraction.padEnd(decimals.length, '0')) % width === 0n;
+}
+
+function nativeBin(sample: DepthSample, side: BookSide, target: LevelTarget, normalizedPrice: string, step: string): LevelPoint['bin'] | 'ambiguous' {
+  const { book: { grid }, rows } = sample;
+  if (!grid || compareDepth(target.price, grid.low) < 0 || compareDepth(target.price, grid.high) >= 0) return;
+
+  // A book pin requires its own projected edge, not merely an enclosing row.
+  let row = sample.lookup.get(`${side}:${normalizedPrice}`);
+  if (!row && target.kind === 'print') {
+    const limit = addExact(target.price, negative(step));
+    for (let i = firstAtOrBelow(rows, target.price); i < rows.length; i++) {
+      const candidate = rows[i]!;
+      if (compareDepth(candidate.price, limit) <= 0) break;
+      if (candidate.side === side) { row = candidate; break; }
+    }
+  }
+  if (!row) return;
+  const high = addExact(row.price, step);
+  if (compareDepth(high, target.price) <= 0 || compareDepth(row.price, grid.low) < 0 || compareDepth(high, grid.high) > 0) return;
+  if (compareDepth(row.size, '0') < 0) return 'ambiguous';
+  if (sample.imbalanceReason === 'incomplete grid cells') {
+    if (!alignedEdge(row.price, grid.low, step)) return 'ambiguous';
+    // Reject same-side overlaps anywhere in the bin, even beyond the print.
+    const limit = addExact(row.price, negative(step));
+    for (let i = firstAtOrBelow(rows, high); i < rows.length; i++) {
+      const other = rows[i]!;
+      if (compareDepth(other.price, limit) <= 0) break;
+      if (other !== row && other.side === side && compareDepth(other.price, high) < 0) return 'ambiguous';
+    }
+    if (sample.omitted > 0) {
+      // Projection keeps a prefix per side. A clipped edge can invalidate a
+      // displayed bin, but never supply a missing bin or its quantity.
+      const levels = side === 'bid' ? sample.book.bids : sample.book.asks;
+      let projected = 0;
+      for (const other of rows) if (other.side === side) projected++;
+      for (let i = projected; i < levels.length; i++) {
+        const edge = levels[i]![0];
+        if (compareDepth(edge, limit) > 0 && compareDepth(edge, high) < 0) return 'ambiguous';
+      }
+    }
+  }
+  return { low: row.price, high, size: row.size };
+}
+
 function point(series: Series, sample: DepthSample, target: LevelTarget, side: BookSide, normalizedPrice: string): LevelPoint {
   const book = sample.book;
   const result: LevelPoint = { book, size: null, orders: null, opposite: null, status: 'not observed',
     bestBid: null, bestAsk: null, spread: null, touchImbalance: null };
   const levels = side === 'bid' ? book.bids : book.asks;
-  const row = sample.lookup.get(`${side}:${normalizedPrice}`);
-  const other = sample.lookup.get(`${side === 'bid' ? 'ask' : 'bid'}:${normalizedPrice}`);
-  // A complete native grid has already certified normalized unique coverage on both
-  // sides. Its coverage check does not validate signed sizes; retain that gate here.
-  const certifiedGrid = series.step !== null
-    && (sample.imbalanceReason === null || sample.imbalanceReason === 'zero total size');
-  const ambiguous = certifiedGrid
-    ? book.bids.some(([, size]) => compareDepth(size, '0') < 0)
-      || book.asks.some(([, size]) => compareDepth(size, '0') < 0)
-    : !distinct(book.bids) || !distinct(book.asks);
-  if (ambiguous) { result.status = 'ambiguous'; return result; }
-
+  const opposite = side === 'bid' ? 'ask' : 'bid';
   if (series.step !== null) {
-    // A print is an exact price, never an observation of its enclosing bin's queue.
-    if (target.kind === 'print') {
-      result.status = sample.rows.some(candidate => compareDepth(candidate.price, target.price) <= 0
-        && compareDepth(target.price, addExact(candidate.price, series.step!)) < 0) ? 'price bin' : 'bin unavailable';
-      return result;
+    const bin = nativeBin(sample, side, target, normalizedPrice, series.step);
+    if (target.kind === 'book') {
+      const other = nativeBin(sample, opposite, target, normalizedPrice, series.step);
+      if (other && other !== 'ambiguous') result.opposite = other.size;
     }
-    const high = addExact(target.price, series.step);
-    if (!book.grid || compareDepth(target.price, book.grid.low) < 0 || compareDepth(high, book.grid.high) > 0) {
-      result.status = 'bin unavailable';
-      return result;
+    if (bin === 'ambiguous') { result.status = 'ambiguous'; return result; }
+    result.status = bin ? 'price bin' : 'bin unavailable';
+    if (bin && target.kind === 'print') result.bin = bin;
+    else if (bin) {
+      result.size = bin.size;
+      result.orders = levels.find(([price]) => equal(price, target.price))?.[2] ?? null;
     }
-    result.size = row?.size ?? null;
-    result.opposite = other?.size ?? null;
-    if (row) result.orders = levels.find(([price]) => equal(price, target.price))?.[2] ?? null;
-    result.status = row ? 'price bin' : 'bin unavailable';
     return result;
   }
 
+  if (!distinct(book.bids) || !distinct(book.asks)) { result.status = 'ambiguous'; return result; }
+  const row = sample.lookup.get(`${side}:${normalizedPrice}`);
+  const other = sample.lookup.get(`${opposite}:${normalizedPrice}`);
   result.size = row?.size ?? null;
   result.opposite = other?.size ?? null;
   if (row) {

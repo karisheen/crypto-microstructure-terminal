@@ -6,6 +6,8 @@ import type { StudyMarket } from './history/study-model.ts';
 import { STUDY_END_MS, STUDY_START_MS, parseStudy, studyAt } from './history/study-model.ts';
 import { nativeSeries, studySeries } from './lab/sources.ts';
 import { analyze } from './lab/model.ts';
+import { traceLevel } from './lab/level-model.ts';
+import { explainEvent } from './lab/event-explanation.ts';
 
 // Controlled slices authored for adapter behavior, not native recording receipts.
 const origin = 9007199254740993000000000n;
@@ -180,6 +182,94 @@ test('native lower-edge cells preserve exact base amounts, measured zeros and ob
   assert.equal(series.prints[0]!.gridSegment, 'segment-a');
   assert.notEqual(series.prints[0]!.segment, '');
   assert.match(series.warnings.join(' '), /Partial native depth.*unknown, not zero/);
+});
+
+function asymmetricDepth(first: VisualColumn['cells'] = [[null, '0'], ['7', null], [null, null]]) {
+  return adapt(grid({
+    rows: 3, price_min: '99', price_step: '3', prices: ['99', '102', '105'],
+    columns: [
+      column(10, { cells: first }),
+      column(20, { cells: [['0', null], [null, '7'], ['0', '7']] }),
+    ],
+    trades: ['99.00', '100.25', '102', '104.99', '105', '107', '108'].map((price, index) =>
+      trade(11 + index, { price, base_quantity: String(index + 1) })),
+  }));
+}
+
+test('native exact prints use only the requested side of the containing half-open bin at each endpoint', () => {
+  const series = asymmetricDepth();
+  const missing = 'bin unavailable', present = 'price bin';
+  // Expected [before, after] for each side, independent of the print's aggressor.
+  for (const [price, bid, ask] of [
+    ['99.00', [missing, present], [present, missing]],
+    ['100.25', [missing, present], [present, missing]],
+    ['102', [present, missing], [missing, present]],
+    ['104.99', [present, missing], [missing, present]],
+    ['105', [missing, present], [missing, present]],
+    ['107', [missing, present], [missing, present]],
+    ['108', [missing, missing], [missing, missing]],
+  ] as const) {
+    const print = series.prints.find(row => row.price === price)!;
+    for (const side of ['bid', 'ask'] as const) {
+      const result = traceLevel(series, { kind: 'print', price, t: print.t }, side);
+      assert.ok(result);
+      assert.deepEqual([result.before?.status, result.after?.status], side === 'bid' ? bid : ask, `${side} at ${price}`);
+      assert.deepEqual([result.before?.size, result.after?.size, result.change, result.residual], [null, null, null, null]);
+      assert.deepEqual([result.grouped, result.high, result.narrow.prints, result.wider.prints], [false, null, [print], [print]]);
+    }
+  }
+});
+
+function assertMissingBin(observed: string, side: 'bid' | 'ask') {
+  const requested = new RegExp(`\\b${side}\\b`, 'i');
+  const missing = /\b(?:unavailable|absent|unknown|missing|unobserved|unreported|uncovered|no|not (?:report|observe|cover|available)\w*)\b/i;
+  assert.ok(observed.split(/[.!?]\s+/).some(fact =>
+    requested.test(fact) && /\bbin\b/i.test(fact) && missing.test(fact)), `Expected missing ${side} bin in: ${observed}`);
+}
+
+test('native print explanations distinguish missing side coverage from an observed opposite bin', () => {
+  const series = asymmetricDepth();
+  const zeros = asymmetricDepth([['0', '0'], ['7', '0'], [null, null]]);
+  for (const [price, side, other] of [['100.25', 'bid', 'ask'], ['104.99', 'ask', 'bid']] as const) {
+    const print = series.prints.find(row => row.price === price)!;
+    const pin = { kind: 'print', price, t: print.t } as const;
+    const absent = traceLevel(series, pin, side)!;
+    const present = traceLevel(series, pin, other)!;
+    const narrow = explainEvent(absent, false, 'BTC');
+    const zero = traceLevel(zeros, pin, side)!;
+    assert.deepEqual([zero.before?.status, zero.before?.size, zero.change, zero.residual], ['price bin', null, null, null]);
+    const known = explainEvent(zero, false, 'BTC').observed;
+    assert.match(known, new RegExp(`\\b${side}\\b`, 'i'));
+    assert.match(known, /\bbin\b/i);
+    assert.notEqual(known, narrow.observed, `measured zero and missing ${side} must read differently`);
+    assertMissingBin(narrow.observed, side);
+    assertMissingBin(explainEvent(absent, true, 'BTC').observed, side);
+    assertMissingBin(explainEvent(present, true, 'BTC').observed, other);
+    assert.deepEqual(narrow, explainEvent(traceLevel({ ...series, end: origin + 18n }, pin, side)!, false, 'BTC'));
+    assert.doesNotMatch(narrow.observed, /\b(?:best (?:bid|ask)|residual|displayed change)\b/i);
+  }
+});
+
+test('native book pins retain zero and positive bin quantities without borrowing opposite-side coverage', () => {
+  const series = asymmetricDepth();
+  const last = series.books[1]!;
+  for (const [price, high, side, other, size, volume] of [
+    ['99', '102', 'bid', 'ask', '0', '3'],
+    ['102', '105', 'ask', 'bid', '7', '7'],
+  ] as const) {
+    const pin = { kind: 'book', t: last.t, ref: last.ref, price, side } as const;
+    assert.equal(traceLevel(series, { ...pin, side: other }, other), null);
+    for (const requested of [side, other]) {
+      const result = traceLevel(series, pin, requested);
+      assert.ok(result);
+      assert.deepEqual([result.grouped, result.high, result.wider.volume], [true, high, volume]);
+      const [absent, present] = requested === side ? [result.before, result.after] : [result.after, result.before];
+      assert.deepEqual([absent?.status, absent?.size, absent?.opposite], ['bin unavailable', null, size]);
+      assert.deepEqual([present?.status, present?.size, present?.opposite], ['price bin', size, null]);
+      assert.deepEqual([result.change, result.residual], [null, null]);
+      assertMissingBin(explainEvent(result, false, 'BTC').observed, requested);
+    }
+  }
 });
 
 test('native trade history is independent of retained depth and receive-label bounds, with exclusive ends', () => {
