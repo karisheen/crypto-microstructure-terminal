@@ -154,10 +154,12 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
     if (!active) return;
     const action = recovery.current;
     const navigate = focusIndex !== null || lastFocusRequest.current !== focusRequest;
-    if (!navigate && !action && lastReveal.current === revealKey) return;
+    const sameContext = lastReveal.current === revealKey;
+    if (!navigate && !action && sameContext) return;
 
-    // Explicit browsing may leave the pin's page without changing selection.
-    const index = focusIndex ?? (action === 'page' && !(choice.pinned && onPage) ? offset : currentIndex);
+    // Refocusing Tape must not undo a deliberate trip away from the pin's page.
+    const usePageStart = action === 'page' ? !(choice.pinned && onPage) : !action && sameContext && !onPage;
+    const index = focusIndex ?? (usePageStart ? offset : currentIndex);
     const targetPage = Math.floor(index / PAGE_SIZE);
     if (index >= 0 && targetPage !== page) {
       setPages(previous => ({ ...previous, [mode]: targetPage }));

@@ -367,7 +367,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 108
       } else await row.click();
 
       const expectRecord = async () => {
-        await expect(detail.getByRole('heading', { level: 3 })).toHaveText(pin.time);
+        await expectTicket(detail, pin.time, pin.ordinal);
         const selected = constituent(detail, pin.ordinal);
         await expect(selected).toHaveAccessibleName(pin.record);
         await expect(selected).toHaveAttribute('aria-pressed', 'true');
@@ -407,11 +407,24 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 108
       await expectRecord();
       await activate(detail.getByRole('button', { name: 'Exact prices', exact: true }));
       await activate(detail.getByRole('button', { name: 'All group prints', exact: true }));
-      await expect(observations).toContainText(`1–25 / ${pin.total} prints`);
-      await expect(previous).toBeDisabled();
-      await expect(next).toBeEnabled();
-      await expect(row).toHaveCount(0);
-      await expectRecord();
+      const expectBrowsing = async () => {
+        await expect(observations).toContainText(`1–25 / ${pin.total} prints`);
+        await expect(previous).toBeDisabled();
+        await expect(next).toBeEnabled();
+        await expect(row).toHaveCount(0);
+        await expectRecord();
+      };
+      await expectBrowsing();
+
+      // Reopening Tape requests focus, not a new selection or a trip to the pin.
+      await activate(lab.getByRole('button', { name: 'Footprint', exact: true }));
+      await expect(tape).toBeHidden();
+      if (keyboard) await page.keyboard.press('t');
+      else await openTape();
+      await expectExposed(page, tape.locator(':focus:enabled'));
+      await expectBrowsing();
+      await expect(clock).toHaveValue(String(initial));
+
       await activate(next);
       await expectRecovered();
       await expect(clock).toHaveValue(String(initial));
