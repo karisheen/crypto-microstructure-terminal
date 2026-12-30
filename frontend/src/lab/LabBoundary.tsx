@@ -1,5 +1,13 @@
-import { Component } from 'react';
+import { Component, Suspense, useDeferredValue } from 'react';
 import type { ReactNode } from 'react';
+
+// Commit the dismissible shell immediately. Mount the lazy code in the
+// background so a fast import needn't wait for Suspense's fallback reveal.
+// Defer only this first mount, never the evidence, selection or replay clock.
+export function LabSuspense({ children, fallback }: { children: ReactNode; fallback: ReactNode }) {
+  const ready = useDeferredValue(true, false);
+  return <Suspense fallback={fallback}>{ready ? children : fallback}</Suspense>;
+}
 
 export class LabBoundary extends Component<{
   children: ReactNode;

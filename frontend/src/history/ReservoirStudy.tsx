@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { applyTheme, DEFAULT_THEME } from '../orderflow/lib/theme';
 import rawStudy from './reservoir.json?raw';
 import { latestExecution, parseStudy, studyAt } from './study-model';
@@ -8,7 +8,7 @@ import type { StudyBar, StudyMarket } from './study-model';
 import { StudyChart } from './StudyChart';
 import { StudyDepth, StudyTape } from './StudyDepth';
 import { StudyFlow, StudyLiquidity } from './StudyFlow';
-import { LabBoundary } from '../lab/LabBoundary';
+import { LabBoundary, LabSuspense } from '../lab/LabBoundary';
 import './study-flow.css';
 import './study.css';
 
@@ -197,9 +197,9 @@ export default function ReservoirStudy() {
     </div>
 
     {flowOpen ? <div className="study-lab-host"><LabBoundary key={selected} onDismiss={closeFlow} dismissLabel="Market overview" className="study-lab-loading">
-      <Suspense fallback={<p role="status" className="study-lab-loading">Loading Flow Lab… <button type="button" onClick={closeFlow}>Market overview</button></p>}>
+      <LabSuspense fallback={<p role="status" className="study-lab-loading">Loading Flow Lab… <button type="button" onClick={closeFlow}>Market overview</button></p>}>
         <StudyLab view={view} onSeek={seekFromLab} />
-      </Suspense>
+      </LabSuspense>
     </LabBoundary></div> : <div className="study-workspace">
       <div className="study-chart-cell"><StudyChart view={view} /></div>
       <div className="study-depth-cell"><StudyDepth view={view} /></div>

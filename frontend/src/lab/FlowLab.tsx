@@ -1,9 +1,10 @@
-import { lazy, memo, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { compareDepth } from '../depth-ladder-model';
 import { DepthMap } from './DepthMap';
 import { Footprint } from './Footprint';
 import { Investigation } from './Investigation';
+import { LabSuspense } from './LabBoundary';
 import { Tape } from './Tape';
 import { Timeline } from './Timeline';
 import { analyze, timeLabel } from './model';
@@ -468,9 +469,9 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
             onFocusCapture={() => { railHadFocus.current = true; }}
             onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) railHadFocus.current = false; }}>
             {traceActive && target !== null && <RetainedPanel active={traceVisible} series={series} seconds={seconds} selectionRevision={selectionRevision} target={target}>
-              <Suspense fallback={<div className="flow-lab-trace-loading" role="status">Loading level investigation…</div>}>
+              <LabSuspense fallback={<div className="flow-lab-trace-loading" role="status">Loading level investigation…</div>}>
                 <LazyLevelTracePanel key={targetKey} series={series} target={target} onClose={closeTrace} resolveDepth={resolveDepth} />
-              </Suspense>
+              </LabSuspense>
             </RetainedPanel>}
           </div>
         </div>

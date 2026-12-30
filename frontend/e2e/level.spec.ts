@@ -1,5 +1,6 @@
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { test } from './display-fixture';
+import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
 
 // The real packaged display, bundled Reservoir study and authored controls only.
 // Browser evaluation below reads layout; it never changes application state or time.
@@ -21,7 +22,7 @@ async function owners(api: APIRequestContext) {
   } finally { await response.dispose(); }
 }
 
-async function historical(terminal: Page, api: APIRequestContext) {
+async function openStudy(terminal: Page, api: APIRequestContext) {
   const context = terminal.context();
   await terminal.close();
   await expect.poll(() => owners(api)).toEqual([]);
@@ -36,9 +37,7 @@ async function historical(terminal: Page, api: APIRequestContext) {
   const root = page.getByRole('main', { name: 'Historical reservoir study', exact: true });
   const clock = root.getByRole('slider', { name: 'Historical time', exact: true });
   await expect(clock).toHaveValue(String(initial));
-  await root.getByRole('button', { name: 'Flow Lab', exact: true }).click();
   const lab = root.getByRole('region', { name: 'Flow Lab', exact: true });
-  await expect(lab.getByRole('combobox', { name: 'Flow interval', exact: true })).toHaveValue('10');
   const tape = lab.getByRole('region', { name: 'Execution tape', exact: true });
   const detail = tape.getByRole('region', { name: 'Timestamp evidence', exact: true });
   const finish = async () => {
@@ -50,6 +49,13 @@ async function historical(terminal: Page, api: APIRequestContext) {
   return { page, root, lab, clock, tape, detail, finish };
 }
 
+async function historical(terminal: Page, api: APIRequestContext) {
+  const study = await openStudy(terminal, api);
+  await study.root.getByRole('button', { name: 'Flow Lab', exact: true }).click();
+  await expect(study.lab.getByRole('combobox', { name: 'Flow interval', exact: true })).toHaveValue('10');
+  return study;
+}
+
 async function setClock(root: Locator, ms: number) {
   const input = root.getByLabel('Historical clock', { exact: true });
   if (!await input.isVisible()) await root.locator('summary').filter({ hasText: /^Set time$/ }).click();
@@ -57,7 +63,7 @@ async function setClock(root: Locator, ms: number) {
   await expect(root.getByRole('slider', { name: 'Historical time', exact: true })).toHaveValue(String(ms));
 }
 
-async function pinB(lab: Locator, tape: Locator, detail: Locator) {
+async function selectBPrice(lab: Locator, tape: Locator, detail: Locator) {
   await event(lab).click(); // Deliberate interval selection, not the automatic highlight.
   await lab.getByRole('button', { name: 'Tape', exact: true }).click();
   await expect(tape).toBeVisible();
@@ -66,6 +72,10 @@ async function pinB(lab: Locator, tape: Locator, detail: Locator) {
   await pin.click();
   await expect(pin).toHaveAttribute('aria-pressed', 'true');
   await expect(detail).toContainText('04:08:40.612');
+}
+
+async function pinB(lab: Locator, tape: Locator, detail: Locator) {
+  await selectBPrice(lab, tape, detail);
   await lab.getByRole('button', { name: 'Trace level', exact: true }).click();
   await expect(level(lab)).toBeVisible();
   return level(lab);
@@ -118,6 +128,51 @@ async function firstFold(panel: Locator, page: Page) {
   expect(bounds.scroll).toBe(0);
   expect(bounds.covered).toEqual(Array(8).fill(true));
 }
+
+test('late lab and level code cannot resurrect a dismissed study or a rewound price pin', async ({ display }) => {
+  const { page, root, lab, tape, detail, clock, finish } = await openStudy(display.page, display.api);
+  // Delay only delivery of the real, on-demand code. A released request
+  // continues through the display fixture's loopback policy, unmodified.
+  const labGate = routeGate(page), traceGate = routeGate(page);
+  const labChunk = /\/assets\/NativeLab-[\w-]+\.js$/;
+  const traceChunk = /\/assets\/LevelTracePanel-[\w-]+\.js$/;
+  await trackedRoute(page, labChunk, async route => { await labGate.promise; await route.fallback(); });
+  await trackedRoute(page, traceChunk, async route => { await traceGate.promise; await route.fallback(); });
+  const open = root.getByRole('button', { name: 'Flow Lab', exact: true });
+  try {
+    const [labRequest] = await Promise.all([page.waitForRequest(labChunk), open.click()]);
+    const loading = root.getByRole('status').filter({ hasText: 'Loading Flow Lab' });
+    await loading.getByRole('button', { name: 'Market overview' }).click();
+    await expect(open).toBeFocused();
+    await root.getByRole('button', { name: 'Select ETH perpetual' }).click();
+    labGate.resolve();
+    expect((await labRequest.response())?.ok()).toBe(true);
+    await expect(open).toHaveAttribute('aria-pressed', 'false');
+    await expect(lab).toHaveCount(0);
+    await open.click();
+    await expect(lab.locator('.flow-lab-identity')).toContainText('ETH');
+    await root.getByRole('button', { name: 'Select BTC perpetual' }).click();
+    await selectBPrice(lab, tape, detail);
+    const trace = lab.getByRole('button', { name: 'Trace level', exact: true });
+    const [traceRequest] = await Promise.all([page.waitForRequest(traceChunk), trace.click()]);
+    await expect(lab.getByRole('status').filter({ hasText: 'Loading level investigation' })).toBeVisible();
+    await setClock(root, tie - 1);
+    await expect(trace).toBeDisabled();
+    traceGate.resolve();
+    expect((await traceRequest.response())?.ok()).toBe(true);
+    await setClock(root, initial);
+    await expect(trace).toBeDisabled();
+    await expect(level(lab)).toHaveCount(0);
+    await expect(detail.locator('.tape-detail-pin-status')).toHaveAttribute('data-pinned', 'false');
+    await detail.getByRole('button', { name: /^Pin price 64922,/ }).click();
+    await trace.click();
+    await expect(level(lab)).toContainText('1.23817 BTC');
+    await expect(clock).toHaveValue(String(initial));
+  } finally {
+    await drainRoutes(page);
+  }
+  await finish();
+});
 
 test('an exact BTC price keeps the timestamp and sample-interval arithmetic separate at the exclusive boundary', async ({ display }) => {
   const { page, root, lab, tape, detail, finish } = await historical(display.page, display.api);
