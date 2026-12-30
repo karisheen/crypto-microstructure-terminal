@@ -307,6 +307,23 @@ test('native book anchors expose a half-open bin, never an exact-level residual'
   withheld(result, true);
 });
 
+test('native bin limitations describe contrary prints without inventing a second aggressor side', () => {
+  const books = [nativeBook(1, '2.3'), nativeBook(9, '2')];
+  for (const [side, at, contrary, aligned] of [['ask', '37.75', 'sell', 'buy'], ['bid', price, 'buy', 'sell']] as const) {
+    for (const mixed of [false, true]) {
+      const prints = [print(5, '0.4', contrary, at)];
+      if (mixed) prints.push(print(6, '0.1', aligned, at));
+      const input = series({ basis: 'mono', step: '0.25', books, prints });
+      const result = trace(input, bookTarget(books[1]!, at, side), side);
+      assert.equal(result.wider[contrary], '0.4');
+      assert.equal(result.wider[aligned], mixed ? '0.1' : '0');
+      assert.match(result.reasons.join(' '), new RegExp(`Observed ${contrary}s .*selected ${side}`));
+      assert.doesNotMatch(result.reasons.join(' '), /both trade sides/i);
+      withheld(result, true);
+    }
+  }
+});
+
 test('partial native coverage and conflicting receipt clocks retain observations but cannot become UTC arithmetic', () => {
   for (const second of [
     nativeBook(9, '2', { grid: { low: '37', high: '38.25', bestBid: '37.5', bestAsk: '37.75', partial: true } }),

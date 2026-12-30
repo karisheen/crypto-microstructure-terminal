@@ -270,7 +270,7 @@ export function traceLevel(series: Series, target: LevelTarget, side: BookSide,
   }
   if (wider.prints.some(print => print.side === (side === 'bid' ? 'buy' : 'sell'))) {
     reason(grouped
-      ? 'Both trade sides occur within this native bin; no single exact resting-side comparison follows.'
+      ? `Observed ${side === 'bid' ? 'buys' : 'sells'} in this native bin cannot be attributed to the selected ${side}.`
       : 'Opposite-side prints occur at this exact price; a single resting-side comparison is unavailable.');
     executable = false;
   }

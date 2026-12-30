@@ -139,7 +139,7 @@ function Explanation({ trace, wide, unit }: { trace: LevelTrace; wide: boolean; 
 function SnapshotSweep({ series, t }: { series: Series; t: bigint }) {
   const [open, setOpen] = useState(false);
   const disclosure = useDisclosureScroll(open);
-  const sweep = open ? snapshotSweep(series, t) : null;
+  const sweep = useMemo(() => open ? snapshotSweep(series, t) : null, [open, series, t]);
   return <section className="level-trace-disclosure" ref={disclosure}>
     <button type="button" aria-label="Snapshot sweep" aria-expanded={open} onClick={() => setOpen(!open)}>Snapshot sweep</button>
     {sweep && <div className="level-trace-sweep"><p>Counterfactual against one strictly earlier displayed snapshot; not a fill, execution sequence, parent order or executable cost.</p>
@@ -169,6 +169,10 @@ function TraceContent({ series, target, onClose, resolveDepth }: { series: Serie
   const anchor = clock(series, target.t);
   const earlier = trace?.before ?? null;
   const later = trace?.after ?? null;
+  const bracketed = earlier !== null && later !== null;
+  const intervalLabel = target.kind === 'print'
+    ? `${bracketed ? 'Between samples' : 'No bracket'} · same exact price`
+    : `${bracketed ? 'Between book samples' : 'No bracket'} · ${group ? 'native price bin' : 'exact price'}`;
   const visibleEarlier = target.kind === 'print' && !wide && earlier && earlier.book.observed >= target.t ? null : earlier;
   const tied = target.kind === 'print' ? trace?.points.find(point =>
     (point.book.t === target.t || point.book.observed === target.t)
@@ -208,9 +212,9 @@ function TraceContent({ series, target, onClose, resolveDepth }: { series: Serie
       : trace === null ? <p className="level-trace-prompt">This price and timestamp are no longer admitted in this source window. Return to events and pin an admitted level.</p>
         : <>
           {target.kind === 'print' && <FlowSummary flow={trace.narrow} unit={unit} label="At timestamp · exact price" />}
-          {wide && <FlowSummary flow={trace.wider} unit={unit} bounds={intervalBounds} label={target.kind === 'print' ? 'Between samples · same exact price' : group ? 'Between book samples · native price bin' : 'Between book samples · exact price'} />}
+          {wide && <FlowSummary flow={trace.wider} unit={unit} bounds={intervalBounds} label={intervalLabel} />}
           <section className="level-trace-book" aria-label="Dated book evidence">
-            <div className="level-trace-section-head"><strong>{wide ? 'Dated book bracket' : 'Closest strictly earlier book'}</strong><span>Observed, not a continuous quote</span></div>
+            <div className="level-trace-section-head"><strong>{!wide ? 'Closest strictly earlier book' : bracketed ? 'Dated book bracket' : 'Incomplete book bracket'}</strong><span>Observed, not a continuous quote</span></div>
             <div className="level-trace-endpoints">
               <BookObservation series={series} point={visibleEarlier} side={side} anchor={target.t} label="Earlier sample" />
               {wide && <BookObservation series={series} point={later} side={side} anchor={series.end} label="Later sample" />}
@@ -221,7 +225,7 @@ function TraceContent({ series, target, onClose, resolveDepth }: { series: Serie
               <div><span>Arithmetic residual (change + observed {side === 'bid' ? 'sells' : 'buys'})</span><strong>{signed(trace.residual)}{trace.residual !== null && ` ${unit}`}</strong></div>
               <p>Non-causal arithmetic remainder ≠ measured refill, additions, cancellations or hidden liquidity.</p>
             </div>}
-            <p className="level-trace-path">Path unknown · sampled endpoints do not reveal intermediate visits.</p>
+            <p className="level-trace-path">Path unknown · {wide && !bracketed ? 'the admitted evidence lacks a book endpoint.' : 'sampled endpoints do not reveal intermediate visits.'}</p>
             {!wide && <p className="level-trace-muted">No later sample shown in At timestamp scope. Between samples opens the admitted bracket.</p>}
             {wide && later === null && <p className="level-trace-prompt">No later sample · bracket still open; no later size, change or residual yet.</p>}
           </section>
@@ -231,7 +235,7 @@ function TraceContent({ series, target, onClose, resolveDepth }: { series: Serie
           <PathLesson />
           {target.kind === 'print' && <PrintLedger series={series} prints={trace.narrow.prints} title="Pinned timestamp prints" />}
           {wide && <>
-            <PrintLedger series={series} prints={trace.wider.prints} title="Between-sample prints at level" />
+            <PrintLedger series={series} prints={trace.wider.prints} title={bracketed ? 'Between-sample prints at level' : 'Unbracketed prints at level'} />
             {trace.boundary.length > 0 && <PrintLedger series={series} prints={trace.boundary} title="Prints tied to sample boundary · excluded from interior" />}
             <SampleTrail series={series} trace={trace} />
           </>}

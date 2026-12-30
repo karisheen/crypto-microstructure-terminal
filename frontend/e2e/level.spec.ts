@@ -142,7 +142,7 @@ test('an exact BTC price keeps the timestamp and sample-interval arithmetic sepa
   await expect(panel).not.toContainText('0.34956');
   await panel.getByRole('button', { name: 'Between samples', exact: true }).click();
   await expect(panel.getByRole('button', { name: 'Between samples', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  const wider = panel.getByRole('region', { name: 'Between samples · same exact price', exact: true });
+  const wider = panel.getByRole('region', { name: 'No bracket · same exact price', exact: true });
   await expect(narrow).toContainText('3 observed prints');
   await expect(wider).toContainText('5 observed prints');
   await expect(quantity(wider, 'Sell')).toHaveText('1.24736 BTC');
@@ -165,6 +165,8 @@ test('an exact BTC price keeps the timestamp and sample-interval arithmetic sepa
 
   await setClock(root, endSample);
   await expect(panel).toContainText('04:09:00.005');
+  await expect(wider).toHaveCount(0);
+  await expect(panel.getByRole('region', { name: 'Between samples · same exact price', exact: true })).toContainText('5 observed prints');
   const book = panel.getByRole('region', { name: 'Dated book evidence', exact: true });
   await expect(book).toContainText('04:08:00.021');
   await expect(book).toContainText('04:09:00.005');
@@ -181,7 +183,7 @@ test('an exact BTC price keeps the timestamp and sample-interval arithmetic sepa
   await setClock(root, endSample - 1);
   await expect(panel).toHaveText(beforeAdmission, { useInnerText: true });
   expect(await evidenceStyle()).toEqual(beforeStyle);
-  const ledger = panel.locator('details').filter({ has: page.locator('summary', { hasText: /^Between-sample prints at level/ }) });
+  const ledger = panel.locator('details').filter({ has: page.locator('summary', { hasText: /^Unbracketed prints at level/ }) });
   await ledger.locator('summary').click();
   await expect(ledger).toContainText('04:08:59.167');
   await expect(ledger).toContainText('04:08:59.263');
