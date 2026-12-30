@@ -752,7 +752,7 @@ test('dense native depth row opens a dated grouped level investigation without r
   }
   expect(compareDepth(total, '0')).toBeGreaterThan(0);
   const flow = investigation.getByRole('region', { name: 'Between book samples · native price bin' });
-  await expect(flow).toContainText(`${trades.length} observed prints`);
+  await expect(flow.getByText(`${trades.length} observed ${trades.length === 1 ? 'print' : 'prints'}`, { exact: true })).toBeVisible();
   const amount = (label: string) => flow.getByText(label, { exact: true }).locator('..').locator('dd');
   await expect(amount('Sell')).toHaveText(known ? `${sell} ${primary.base.ticker}` : 'Unavailable');
   await expect(amount('Buy')).toHaveText(known ? `${buy} ${primary.base.ticker}` : 'Unavailable');
