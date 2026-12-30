@@ -1,10 +1,10 @@
-import { lazy, memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { compareDepth } from '../depth-ladder-model';
 import { DepthMap } from './DepthMap';
 import { Footprint } from './Footprint';
 import { Investigation } from './Investigation';
-import { LabSuspense } from './LabBoundary';
+import { lazyLabPanel } from './LabBoundary';
 import { Tape } from './Tape';
 import { Timeline } from './Timeline';
 import { analyze, timeLabel } from './model';
@@ -21,7 +21,8 @@ const StableDepthMap = memo(DepthMap);
 const StableTimeline = memo(Timeline);
 const StableInvestigation = memo(Investigation);
 const StableTape = memo(Tape);
-const LazyLevelTracePanel = lazy(() => import('./LevelTracePanel').then(module => ({ default: module.LevelTracePanel })));
+// Keep the optional level investigation off the main lab's download path.
+const Trace = lazyLabPanel(() => import('./LevelTracePanel').then(module => module.LevelTracePanel));
 
 type TapeBand = { low: string; high: string };
 type MainView = 'footprint' | 'depth' | 'tape';
@@ -469,9 +470,9 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
             onFocusCapture={() => { railHadFocus.current = true; }}
             onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) railHadFocus.current = false; }}>
             {traceActive && target !== null && <RetainedPanel active={traceVisible} series={series} seconds={seconds} selectionRevision={selectionRevision} target={target}>
-              <LabSuspense fallback={<div className="flow-lab-trace-loading" role="status">Loading level investigation…</div>}>
-                <LazyLevelTracePanel key={targetKey} series={series} target={target} onClose={closeTrace} resolveDepth={resolveDepth} />
-              </LabSuspense>
+              <Trace.Boundary fallback={<div className="flow-lab-trace-loading" role="status">Loading level investigation…</div>}>
+                <Trace.Panel key={targetKey} series={series} target={target} onClose={closeTrace} resolveDepth={resolveDepth} />
+              </Trace.Boundary>
             </RetainedPanel>}
           </div>
         </div>

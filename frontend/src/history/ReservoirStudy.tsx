@@ -1,4 +1,4 @@
-import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { applyTheme, DEFAULT_THEME } from '../orderflow/lib/theme';
 import rawStudy from './reservoir.json?raw';
 import { latestExecution, parseStudy, studyAt } from './study-model';
@@ -8,11 +8,12 @@ import type { StudyBar, StudyMarket } from './study-model';
 import { StudyChart } from './StudyChart';
 import { StudyDepth, StudyTape } from './StudyDepth';
 import { StudyFlow, StudyLiquidity } from './StudyFlow';
-import { LabBoundary, LabSuspense } from '../lab/LabBoundary';
+import { LabBoundary, lazyLabPanel } from '../lab/LabBoundary';
 import './study-flow.css';
 import './study.css';
 
-const StudyLab = lazy(() => import('../lab/NativeLab').then(module => ({ default: module.StudyLab })));
+// The market overview must not fetch Flow Lab until requested.
+const StudyLab = lazyLabPanel(() => import('../lab/NativeLab').then(module => module.StudyLab));
 const study = parseStudy(rawStudy);
 const initialMs = Date.UTC(2026, 10, 17, 4, 9, 31);
 const clamp = (time: number) => Math.max(study.startMs, Math.min(study.endMs, time));
@@ -197,9 +198,9 @@ export default function ReservoirStudy() {
     </div>
 
     {flowOpen ? <div className="study-lab-host"><LabBoundary key={selected} onDismiss={closeFlow} dismissLabel="Market overview" className="study-lab-loading">
-      <LabSuspense fallback={<p role="status" className="study-lab-loading">Loading Flow Lab… <button type="button" onClick={closeFlow}>Market overview</button></p>}>
-        <StudyLab view={view} onSeek={seekFromLab} />
-      </LabSuspense>
+      <StudyLab.Boundary fallback={<p role="status" className="study-lab-loading">Loading Flow Lab… <button type="button" onClick={closeFlow}>Market overview</button></p>}>
+        <StudyLab.Panel view={view} onSeek={seekFromLab} />
+      </StudyLab.Boundary>
     </LabBoundary></div> : <div className="study-workspace">
       <div className="study-chart-cell"><StudyChart view={view} /></div>
       <div className="study-depth-cell"><StudyDepth view={view} /></div>

@@ -1,12 +1,21 @@
-import { Component, Suspense, useDeferredValue } from 'react';
-import type { ReactNode } from 'react';
+import { Component, lazy, Suspense, useDeferredValue } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 
-// Commit the dismissible shell immediately. Mount the lazy code in the
-// background so a fast import needn't wait for Suspense's fallback reveal.
-// Defer only this first mount, never the evidence, selection or replay clock.
-export function LabSuspense({ children, fallback }: { children: ReactNode; fallback: ReactNode }) {
-  const ready = useDeferredValue(true, false);
-  return <Suspense fallback={fallback}>{ready ? children : fallback}</Suspense>;
+// One readiness bit per lazy import, never per market or evidence object.
+// Commit a dismissible shell during the cold import. Once React has the code,
+// remount immediately without a loading frame. Never defer market props.
+export function lazyLabPanel<P extends object>(load: () => Promise<ComponentType<P>>) {
+  let loaded = false;
+  const Panel = lazy(async () => {
+    const component = await load();
+    loaded = true;
+    return { default: component };
+  });
+  function Boundary({ children, fallback }: { children: ReactNode; fallback: ReactNode }) {
+    const ready = useDeferredValue(true, loaded);
+    return <Suspense fallback={fallback}>{ready ? children : fallback}</Suspense>;
+  }
+  return { Panel, Boundary };
 }
 
 export class LabBoundary extends Component<{
