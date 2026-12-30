@@ -261,8 +261,28 @@ subset, not the frequency of such activity in the market.
    records remain. Read the represented count and size against the all-interval
    totals: they cover all result pages, not only the current page. Detail always
    contains the full group: its count, size, price ladder and interval share are
-   not recalculated from matching constituents. A retained pin outside the filter
-   is labeled as such, never presented as a matching row.
+   not recalculated from matching constituents.
+
+**Find a pin after filtering.** In B, clear filters, select **Individual prints**
+and set the minimum to **1 BTC**. Pin the **1.15526 BTC sell at 64,919**
+(constituent 19 at 04:08:40.612). Choose **Clear tape filters**. Tape reveals
+the same record on the second page, **26–29 / 29 prints**, not the other sell
+at that price. Use **Previous tape page** to browse the first 25 prints.
+Switching detail between **Exact prices** and **All group prints** keeps your
+chosen page and the pin. **Next tape page** returns to the pinned row.
+
+On compact screens, use the record number to identify the pin after clearing
+filters or returning to its page. In **All group prints**, groups with multiple
+pages have their own **Previous** and **Next** buttons. Returning to the pinned
+constituent's page reveals that record, not just another print at its price.
+
+**A matching group can contain an excluded print.** In A, clear filters and pin
+the **0.01232 BTC sell at 64,930** at **04:08:13.950** in **Individual prints**.
+Set **Tape side** to **Buy**. The sell leaves the results but remains pinned
+and marked **outside filter**. Switch to **Timestamp groups**. The group
+qualifies through its **0.02802 BTC buy at 64,931**. Its two prints total
+**0.04034 BTC**; the selected sell is still outside the filter. Choosing the
+buy in **All group prints** changes the pin, not the filter or playhead.
 
 Ordinary nonnegative decimal minimums such as `0`, `.5` and `1.` are accepted;
 blank means no threshold. Negative, exponent, malformed or overlong input
@@ -271,17 +291,21 @@ An unknown-side filter is meaningful for eligible native evidence; Reservoir
 contains only buy/sell fills.
 
 **Navigation and replay.** Tape lists the selected market's admitted groups
-newest timestamp first, not a market-wide execution sequence. Use Up/Down and
-Home/End to navigate rows across bounded pages; Left/Right changes the selected
-interval. Tab reaches the controls and price/constituent buttons; hover does not
-commit a pin. In historical Tape, **Follow tape** follows the newest admitted
-populated interval and newest group during playback without seeking. Manual
+newest timestamp first, not a market-wide execution sequence. In the main Tape
+list, Up/Down and Home/End move the selection across pages and pin the selected
+row immediately, stopping Follow. No Enter is needed. Left/Right changes the
+selected interval. Tab reaches the controls and price/constituent buttons;
+hover does not commit a pin.
+
+In historical Tape, **Follow tape** follows the newest admitted populated
+interval and newest group during playback without seeking. Manual
 interval/row/price selection or a view switch stops Follow. Explicitly turning
 **Follow tape** off pins the exact group currently displayed in detail, even if
 that group is outside the active filter; it does not seek or pause playback.
 Keyboard focus entering **Timestamp evidence** also stops Follow and locks its
-displayed group without seeking. Focus alone does not select a price or
-constituent; activate its button to narrow the pin.
+displayed group without seeking. In **Exact prices** and **All group prints**,
+Up/Down and Home/End move only focus. Activate the price or constituent button
+to narrow the pin.
 
 **Freeze replay** while following likewise pins the displayed exact group,
 including a filtered-out group, and stops Follow. It pauses at the currently
@@ -294,7 +318,8 @@ future.
 
 ### Trace a price level
 
-Keep BTC's **04:08:40.612** timestamp group selected in Tape, pin **64,922
+Return to BTC interval B, clear filters and select **04:08:40.612** in
+**Timestamp groups**. Pin **64,922
 USDT** in **Exact prices** (or pin one of its constituents), and choose **Trace
 level** beside the main plot controls, or press **L** with lab focus outside
 text entry. The investigation opens in the existing right rail; **Back to
@@ -316,7 +341,7 @@ column counts observed prints at the *same exact price* inside the adjacent
 book bracket; when the pin falls inside that bracket, the narrow prints are
 already part of the wider count, **not an additional amount**. Widening does
 not change the pin or seek. Narrow scope does not use a later book to report
-change or residual. The adjacent observations and the wider subtotal here are:
+change or residual. Read the observations separately from the calculations:
 
 | BTC bid at 64,922 USDT, 2026-11-17 UTC | Observed value |
 | --- | ---: |
@@ -324,8 +349,11 @@ change or residual. The adjacent observations and the wider subtotal here are:
 | 04:08:40.612 selected exact timestamp | 3 sells · 1.23817 BTC |
 | Strictly between the two samples, including two later sells | 5 sells · 1.24736 BTC |
 | 04:09:00.005 sampled bid, now best bid | 1.10480 BTC |
-| Displayed change = end − start | −0.89780 BTC |
-| Arithmetic residual = change + observed sells | +0.34956 BTC |
+
+| Calculation between samples | Result |
+| --- | ---: |
+| Displayed change = 1.10480 − 2.00260 | −0.89780 BTC |
+| Residual = change + observed sells = −0.89780 + 1.24736 | +0.34956 BTC |
 
 The wider five-print quantity is **not** B's 21-print timestamp-group total
 or B's interval quantity; the two additional same-price sells occurred at
@@ -356,9 +384,16 @@ while a book with that same timestamp reports a **best ask of 131.148 ETH
 (18 orders)** at that price. The earlier **04:06:00.036** book instead reports
 a **19.3244 ETH bid** there; the later **04:08:00.021** book reports an
 **away-from-best ask of 364.6315 ETH**. Show the tied book separately from the
-strictly earlier/later cards. It cannot be ordered before or after the buys,
-promoted to a comparable ask endpoint, or used to compute a change or residual
-across the coincident event.
+strictly earlier/later cards. The book and buys share a clock reading; neither
+can be placed first. This remains unresolved on either resting side, even if
+an adjacent sample is missing or shows only the opposite side. No change,
+residual or snapshot sweep is available across this tie.
+
+For a **mixed-side** example, pin SOL **72.683** at **04:08:29.752**. The
+two prints show **8.78 SOL bought** and **0.01 SOL sold** at the same price
+and time. Choose a resting side to inspect it. That choice neither orders the
+prints nor establishes which resting orders traded. Keep the two amounts
+separate; neither a residual nor a one-sided snapshot sweep follows.
 
 **Snapshot sweep** is a separate optional, counterfactual calculation on the
 entire **6.16114 BTC sell timestamp group**, not just the **1.23817 BTC** at
@@ -375,11 +410,13 @@ not extrapolated levels. A frozen prior book and unordered tied fills cannot
 establish the actual sweep, operational fill, cost, parent order or execution
 order. It is a different question from the 64,922 bid trace.
 
-Open **Explain this event** for unresolved alternatives and evidence that could
-distinguish *displayed-state sequences*: a complete, ordered, exact-price book
-history with clock-aligned executions would be needed; the sampled observations
-do not supply it, and even that history alone would not identify participants
-or hidden liquidity. **Compare synthetic paths** is a separate teaching
+Open **Explain this event** to separate observed prints and dated book sizes
+from calculated changes and residuals. Read what remains unresolved and what
+would distinguish *displayed-state sequences*. That would require complete,
+ordered, exact-price book updates and clock-aligned fills. Even that history
+alone would not identify participants or hidden liquidity.
+
+**Compare synthetic paths** is a separate teaching
 exercise, not BTC or live evidence: at a synthetic bid of 100, both paths
 start and end with 10 lots and observe eight sells at the bid. Dense dated
 observations distinguish the authored **10 → 2 → 10** after-sale and
@@ -594,18 +631,25 @@ samples and native display bins do not provide.
 
 The same bounds as Depth map apply: at most **48 eligible distinct retained
 samples** and **128 native or 96 historical drawn rows per side per sample**.
-An omitted or evicted prior row is unavailable rather than assumed empty.
-Native **[low, high)** bins may aggregate multiple prices: tracing a native
-book row identifies that bin and its receipt/sampling clocks, not an exact
-price-level order; tracing an exact native print cannot equate that price to
-the bin's lower edge or derive an exact resting size/change/residual. Native
-time may be monotonic elapsed time rather than UTC. Neither a frozen native
-snapshot nor Reservoir's sparse sampled book can fill unseen history.
+A trace cannot recover an omitted row from the full sample total or replace an
+evicted sample with an older match.
 
-Native depth cells aggregate displayed size over **`[low, high)` price bins**,
-where `high = low + display step`. The lower edge is not an observed order price,
-and the display step is not necessarily an exchange tick. Native rebound evidence
-is a **same-bin, same-side displayed decrease → rebound**, not a same-price event.
+**Check the requested native side at each sample.** Native depth cells aggregate
+displayed size over **`[low, high)` price bins**, where `high = low + display
+step`. A print at `high` belongs to the next bin. A reported **zero bid** is a
+measured bid-bin total. If the bid bin is missing or omitted, the bid is
+**unavailable**, even if the same bin reports a zero or positive ask. An ask
+cannot supply a missing bid, or vice versa.
+
+- From an **exact print**, the trace counts prints at that price. A reported
+  enclosing bin gives its bounds and aggregate size only. Even at the lower
+  edge it supplies no exact resting size, change or residual.
+- From **Trace depth row**, the pin identifies the displayed bin and side.
+  The wider count covers prints throughout that bin, not just its lower edge.
+  The display step need not equal an exchange tick.
+
+Native rebound evidence is a **same-bin, same-side displayed decrease →
+rebound**, not a same-price event.
 Different underlying prices can contribute to that bin at each observation.
 Reservoir instead compares the **same exact price and side** in sparse,
 once-per-minute top-20 snapshots; it supplies no intervening depth history.
@@ -656,7 +700,15 @@ and inspected at 10.100s has **4.100s** receipt age but **0.100s** sample lag.
 Native monotonic clocks are labeled elapsed, never invented UTC. Reservoir has
 only source sample UTC: any matching sample ages are not independent receipt
 evidence. Missing or incomparable clocks stay unavailable; neither age
-guarantees persistence or publication.
+guarantees persistence or publication. Check both clocks against the exclusive
+cutoff: a sample or receipt at that boundary is not admitted. Two successive
+samples with equal receipt times do not establish two ordered book observations.
+A later sample with an **earlier** receipt is a clock regression, not a tie.
+Neither pair supports a change or residual. Even strictly increasing receipts
+may fail to bracket a print. For example, books sampled at 10s and 11s but
+received at 9.9s and 10.2s both arrived before the print's 10.5s admission.
+The sample times bracket that admission; the receipts do not. Neither clock
+regressed.
 
 A rebound requires three consecutive retained comparable samples in the same
 nonempty segment, with strictly increasing sample and observation times and the

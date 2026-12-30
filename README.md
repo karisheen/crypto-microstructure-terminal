@@ -29,7 +29,7 @@ Independent presentation without Hydromancer or Hyperliquid endorsement.
 | Workspace | What you can investigate |
 | --- | --- |
 | **Markets** | Press `/` outside a text field to browse **Discover all**. Compare exact listings by venue, product, quote and settlement. Browsing the local catalog opens no subscriptions. |
-| **Flow Lab** | Select an interval to link the footprint, volume profile, signed delta, cumulative volume delta (CVD), sampled depth and underlying prints. Bookmark two intervals to compare their price responses. |
+| **Flow Lab** | Link the footprint, volume profile, signed delta and cumulative volume delta (CVD) to the **Tape** and **Depth map**. Compare bookmarked intervals or pin an exact print price and **Trace level** across book samples. |
 | **Perp lens** | Pin a qualified Hyperliquid observation and compare funding, open interest and mark or oracle prices on the same market and clock. |
 | **Recording and replay** | Replay a verified local recording with its original clocks and gaps. Use **Event Docket** to compare event details and stage an explicit seek. |
 | **Paper accounting** | Inspect spot IOC and isolated perpetual scenarios with explicit fees, latency, inventory, collateral and risk assumptions in ordinary operator mode. |
@@ -43,7 +43,7 @@ historical study instead. Both routes work without a provider connection.
 
 1. Keep **BTC** selected, open **Flow Lab** and use the default **10-second** interval.
 2. Select **04:08:10 UTC** and choose **Bookmark interval**. Select **04:08:40 UTC** to open **Interval comparison**.
-3. Inspect the individual prints and **Final group age**. Then switch to **Depth map** to check the time of the book sample behind each observation.
+3. Open **Tape** and select **04:08:40.612**. Compare **All group prints** with **Exact prices**. Check **Final group age** before interpreting the response.
 
 Signed delta is aggressive buy volume minus aggressive sell volume. Both
 intervals show net selling. Compare how price moved during and after each
@@ -67,6 +67,20 @@ Both intervals share the **04:08:00.021 UTC** book sample. Neither provides a fr
 two-sided quote at the decision time. These comparisons describe observed prints
 and cannot establish an executable markout or identify a passive buyer.
 [Inspect the calculation and an ETH example](docs/live-display/reservoir.md#btc-benchmarks-and-an-eth-reset).
+
+**Where did the selling concentrate?** Of the second interval’s **29 prints**,
+**21** are sells at **04:08:40.612** across six prices. In that group, **64,923 USDT**
+has the most prints (12 for 0.87866 BTC), but **64,919** has the most volume
+(2 for 2.15750 BTC). The ties do not establish an ordered sweep or a single order.
+[Try the Tape filters and six-price split](docs/live-display/reservoir.md#tape-exercise-one-price-or-six).
+
+Pin **64,922** in **Exact prices**, open **Trace level** and inspect the bid.
+**At timestamp** shows **3 sells** for 1.23817 BTC. **Between samples** includes
+those three in **5 sells** for 1.24736 BTC at that price. Check **Depth map**:
+from 04:08:00.021 to 04:09:00.005, displayed size fell from 2.00260 to
+1.10480 BTC. Adding observed sells to the change gives **+0.34956 BTC**.
+That residual is arithmetic, not observed replenishment.
+[Trace the bid and check the cutoff](docs/live-display/reservoir.md#trace-a-price-level).
 
 <details>
 <summary>Switch BTC → HYPE and play the historical study at 4×</summary>
@@ -259,11 +273,21 @@ Hyperliquid default perpetuals. All six settle in USDC. HYPE is quoted in USDC
 and the other five in USDT. The playhead spans **04:06:00–04:10:30 UTC on
 17 November 2026** and starts paused at 04:09:31.
 
-**Jump to interval** pauses at the last included instant of a closed historical
-bucket. **Market overview** lets you switch markets and repeat the investigation.
-The native **Resting → Flow Lab** path freezes the last painted chart while the
-underlying source continues. Close and reopen for a new snapshot. Bookmarks
+In **Flow Lab**, press **T** for Tape or **L** for Trace level with focus
+outside text entry. Use **Open cell tape** to filter by a footprint price band.
+In the main Tape list, Up/Down and Home/End select and pin a row immediately,
+stopping Follow. No Enter is needed. In **Exact prices** and **All group prints**,
+those keys move only focus; activate a button to pin its price or print.
+Selecting a row or price does not seek. **Jump to group** pins and pauses at
+that timestamp; **Jump to interval** pauses at the last included instant of a
+closed historical bucket.
+**Follow tape** tracks the newest admitted group. **Freeze replay** stops Follow
+and pauses at the displayed cutoff. **Market overview** lets you switch markets.
+
+Native **Resting → Flow Lab** freezes the last painted chart while the underlying
+source continues. Close and reopen for a new snapshot. Pins and bookmarks
 are local to the investigation.
+[Walk through both modes](docs/live-display/reservoir.md#flow-lab).
 
 <details>
 <summary>How Flow Lab handles tied prints, cutoffs and CVD resets</summary>
@@ -273,19 +297,26 @@ a timestamp. Stepping admits the whole group together. The sampled book keeps
 its source time between replacements. The extract cannot reveal internal fill
 order or the intervening book, receipt times, accounts, mark or funding history.
 
-Native Flow Lab has no clock seek. Both paths label their source, clock and
-partial intervals. Initial selection prefers the highest-volume qualifying
+**Minimum tape size** applies to a whole timestamp group or an individual
+print, in base units. At 6 BTC the 21-sell group qualifies, but every individual
+print falls short. Filters leave interval totals and responses unchanged. Clearing filters
+reveals a retained print on its results page without changing the pin.
+[Compare group and print filters](docs/live-display/reservoir.md#repeatable-minimum-size-filter).
+
+Native Flow Lab has no Follow or clock seek. Both paths label their source, clock
+and partial intervals. Initial selection prefers the highest-volume qualifying
 burst, with closed or populated intervals as fallbacks. Ranking is retrospective.
-Changing interval width preserves a manual selection’s latest included instant.
-Its CVD run and classification can change.
+Changing interval width preserves a manual selection’s latest included instant
+or a Tape pin’s exact group time. Its CVD run and classification can change.
+Rewinding before the pin removes it and any later evidence.
 
 Volume multiples require five consecutive closed intervals in one segment,
 each with positive volume and known sides. Both next-VWAP comparisons require
 the selected interval and its immediate successor to qualify and close.
 Neither comparison enters candidate selection. The exclusive cutoff is the
 playhead plus 1 ms in Reservoir and the earlier of current time and requested
-end in native replay. Native receipt and replay admission times alone cannot
-establish when an observation reached the screen.
+end in native replay. Native Tape groups by admission time, retaining original
+receipts separately. Neither clock establishes when an observation reached the screen.
 
 **Empty flow, unknown side and zero delta have different meanings.** An empty
 interval lacks an observation. Prints with only unknown sides have volume
@@ -312,7 +343,14 @@ are both **−286.6875 ETH**. Changing the bin width changes where the sum start
 A same-side rebound within a price bin cannot prove replenishment.
 Reservoir only compares matching prices across sparse minute samples. Native
 **Book receipt age** and **Sample lag** distinguish receipt from sampling.
+Two samples can bracket a print's admission even if both books arrived earlier.
 Reservoir supplies the sample time alone. Missing depth stays unknown.
+For an exact native print, check the requested side’s enclosing bin at each
+sample. An explicit zero is a bin total; an absent bin is unavailable. Neither
+supplies an exact resting size. A book and print sharing a clock reading have
+no known order. **Snapshot sweep** uses a fixed, strictly earlier Reservoir
+book; **Compare synthetic paths** illustrates why matching endpoints cannot
+identify what happened between samples. Neither reconstructs actual fills.
 
 Tapephase preserves source prices, sizes and exact totals. VWAP is approximate.
 Responses display four decimal places in bp and a signed `<0.0001` for smaller
