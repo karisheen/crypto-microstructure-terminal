@@ -153,6 +153,28 @@ export function summarizeTape(bin: Bin): TapeSummary {
   };
 }
 
+type ExecutionFilter = Pick<TapeFilter, 'side' | 'band'>;
+
+function matchesExecution(print: Print, { side, band }: ExecutionFilter): boolean {
+  return (side === 'all' || print.side === side)
+    && (!band || compareDepth(print.price, band.low) >= 0 && compareDepth(print.price, band.high) < 0);
+}
+
+/** Rows have already passed the minimum in their own unit. A retained group
+ * can qualify via a different execution than the pinned record or price. */
+export function resolveTapePin(rows: readonly TapeRow[], pin: TapePin, filter: ExecutionFilter) {
+  const selected = (print: Print, ordinal: number) => (pin.ordinal === undefined || pin.ordinal === ordinal)
+    && (pin.price === undefined || compareDepth(pin.price, print.price) === 0);
+  const index = rows.findIndex(row => row.group.t === pin.t && (!row.print || selected(row.print, row.ordinal!)));
+  const row = rows[index];
+  if (row?.print === null && (pin.ordinal !== undefined || pin.price !== undefined)
+    && (filter.side !== 'all' || filter.band)
+    && !row.group.prints.some((print, ordinal) => selected(print, ordinal) && matchesExecution(print, filter))) {
+    return { index, via: row.group.prints.find(print => matchesExecution(print, filter)) };
+  }
+  return { index, via: undefined };
+}
+
 export function filterTape(summary: TapeSummary, filter: TapeFilter): TapeResult {
   if (filter.minimum.length > INPUT_LIMIT) return { rows: [], count: 0, volume: '0', invalid: true };
   const input = filter.minimum.trim();
@@ -161,8 +183,7 @@ export function filterTape(summary: TapeSummary, filter: TapeFilter): TapeResult
     return { rows: [], count: 0, volume: '0', invalid: true };
   }
   const minimum = input ? decimal(addExact(input.startsWith('.') ? `0${input}` : input, '0')) : null;
-  const matches = (print: Print): boolean => (filter.side === 'all' || print.side === filter.side)
-    && (!filter.band || compareDepth(print.price, filter.band.low) >= 0 && compareDepth(print.price, filter.band.high) < 0);
+  const matches = (print: Print) => matchesExecution(print, filter);
   const rows: TapeRow[] = [];
   let count = 0, total = '0';
   for (const group of summary.groups) {

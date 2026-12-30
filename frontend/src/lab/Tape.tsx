@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { compareDepth, depthFraction } from '../depth-ladder-model';
 import { addExact } from '../history/flow-bins';
 import { elapsedLabel, formatResponse, timeLabel } from './model';
-import type { Bin, Series, Side } from './model';
-import { filterTape, summarizeTape, tapeShare } from './tape-model';
+import type { Bin, Print, Series, Side } from './model';
+import { filterTape, resolveTapePin, summarizeTape, tapeShare } from './tape-model';
 import type { TapeGroup, TapeMode, TapePin, TapeRow } from './tape-model';
+import { focusTape, revealTape } from './tape-viewport';
 import { TapeDetail } from './TapeDetail';
 import './tape.css';
 
@@ -23,6 +24,10 @@ type Props = {
   focusRequest: number;
   active: boolean;
 };
+
+type TapeChoice =
+  | { pinned: false; group: TapeGroup | null; index: number }
+  | { pinned: true; group: TapeGroup; index: number; via: Print | undefined };
 
 const PAGE_SIZE = 25;
 
@@ -47,10 +52,12 @@ function rowPrice(row: TapeRow): string {
   return levels.length === 1 ? highest.price : `${lowest.price}–${highest.price}`;
 }
 
-function matchesPin(row: TapeRow, pin: TapePin): boolean {
-  return row.group.t === pin.t && (row.print === null
-    || (pin.ordinal === undefined || pin.ordinal === row.ordinal)
-      && (pin.price === undefined || compareDepth(pin.price, row.print.price) === 0));
+function pinLabel(group: TapeGroup, pin: TapePin, quote: string): string {
+  if (pin.ordinal !== undefined) {
+    const print = group.prints[pin.ordinal]!; // FlowLab admits the exact source ordinal.
+    return `Pinned ${print.side} #${pin.ordinal + 1} at ${print.price} ${quote}`;
+  }
+  return pin.price !== undefined ? `Pinned price ${pin.price} ${quote}` : 'Pinned timestamp group';
 }
 
 export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, follow, onFollow, onStep, focusRequest, active }: Props) {
@@ -61,6 +68,8 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
   const [focusIndex, setFocusIndex] = useState<number | null>(null);
   const root = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const sideControl = useRef<HTMLSelectElement>(null);
+  const recovery = useRef<'clear' | 'page' | null>(null);
   const lastFocusRequest = useRef<number | null>(null);
   const lastReveal = useRef<string | null>(null);
   const scope = `${series.key}:${series.basis}:${selected?.start}:${selected?.end}`;
@@ -86,32 +95,30 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
     }
     return { count, volume };
   }, [selected, band]);
-  const choice = useMemo(() => {
-    if (!summary || !result) return { group: null, pinned: false, outside: false };
+  const choice = useMemo<TapeChoice>(() => {
+    if (!summary || !result) return { group: null, pinned: false, index: -1 };
     const pinned = pin ? summary.groups.find(group => group.t === pin.t) : undefined;
     if (pinned && pin) {
-      const present = result.rows.some(row => matchesPin(row, pin));
-      const outsideBand = pin.price !== undefined && band !== null
-        && (compareDepth(pin.price, band.low) < 0 || compareDepth(pin.price, band.high) >= 0);
-      return { group: pinned, pinned: true, outside: !present || outsideBand };
+      return { group: pinned, pinned: true, ...resolveTapePin(result.rows, pin, { side, band }) };
     }
     if (follow) {
       const group = summary.groups[0] ?? null;
-      return { group, pinned: false, outside: group !== null && !result.rows.some(row => row.group === group) };
+      return { group, pinned: false, index: result.rows[0]?.group === group ? 0 : -1 };
     }
-    let largest: TapeGroup | null = null;
-    for (const row of result.rows) {
-      const comparison = largest ? compareDepth(row.group.volume, largest.volume) : 1;
-      if (!largest || comparison > 0 || comparison === 0 && row.group.t < largest.t) largest = row.group;
+    let largest: TapeGroup | null = null, index = -1;
+    for (let i = 0; i < result.rows.length; i++) {
+      const { group } = result.rows[i]!;
+      if (group === largest) continue;
+      const comparison = largest ? compareDepth(group.volume, largest.volume) : 1;
+      if (!largest || comparison > 0 || comparison === 0 && group.t < largest.t) {
+        largest = group;
+        index = i;
+      }
     }
-    return { group: largest, pinned: false, outside: false };
-  }, [summary, result, pin, band, follow]);
+    return { group: largest, pinned: false, index };
+  }, [summary, result, pin, side, band, follow]);
   const rowCount = result?.rows.length ?? 0;
-  const currentIndex = useMemo(() => {
-    const group = choice.group;
-    if (!result || !group) return -1;
-    return result.rows.findIndex(row => pin && choice.pinned ? matchesPin(row, pin) : row.group.t === group.t);
-  }, [result, choice, pin]);
+  const currentIndex = choice.index;
   const pageCount = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
   const page = follow ? 0 : Math.min(pages[mode], pageCount - 1);
   const offset = page * PAGE_SIZE;
@@ -124,6 +131,7 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
       : selected.segment === null ? 'Incomparable observations'
         : 'Unknown-side prints';
   const observed = Boolean(selected?.prints.length);
+  const matches = observed && !result?.invalid ? result : null;
   const observedTimes = useMemo(() => {
     if (band) return null;
     const firstPrint = selected?.prints[0];
@@ -135,46 +143,42 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
     }
     return { first, last };
   }, [selected, band]);
-  const revealKey = `${scope}:${mode}:${follow}:${pin?.t ?? ''}:${pin?.price ?? ''}:${pin?.ordinal ?? ''}`;
-
-  function revealRow(index: number, focus = false): boolean {
-    const element = list.current?.querySelector<HTMLButtonElement>(`[data-tape-index="${index}"]`);
-    if (!element || !list.current) return false;
-    if (focus) element.focus({ preventScroll: true });
-    const bounds = element.getBoundingClientRect(), viewport = list.current.getBoundingClientRect();
-    const visibleTop = viewport.top + (list.current.querySelector<HTMLElement>('.tape-columns')?.offsetHeight ?? 0);
-    if (bounds.top < visibleTop) list.current.scrollTop += bounds.top - visibleTop;
-    else if (bounds.bottom > viewport.bottom) list.current.scrollTop += bounds.bottom - viewport.bottom;
-    return true;
-  }
+  // A fresh result or shifted row index during playback is not navigation.
+  const threshold = result?.invalid ? 'invalid' : minimum.trim();
+  const revealKey = `${scope}:${mode}:${follow}:${pin?.t ?? ''}:${pin?.price ?? ''}:${pin?.ordinal ?? ''}:${side}:${threshold}:${band?.low ?? ''}:${band?.high ?? ''}`;
+  const onPage = currentIndex >= offset && currentIndex < offset + PAGE_SIZE;
+  const filterStatus = result?.invalid ? ' · invalid minimum'
+    : currentIndex < 0 || (choice.pinned && choice.via) ? ' · outside filter' : '';
 
   useLayoutEffect(() => {
-    if (!active || lastReveal.current === revealKey) return;
-    if (currentIndex < 0) {
-      lastReveal.current = revealKey;
-      return;
-    }
-    const targetPage = Math.floor(currentIndex / PAGE_SIZE);
-    if (page !== targetPage) {
+    if (!active) return;
+    const action = recovery.current;
+    const navigate = focusIndex !== null || lastFocusRequest.current !== focusRequest;
+    if (!navigate && !action && lastReveal.current === revealKey) return;
+
+    // Explicit browsing may leave the pin's page without changing selection.
+    const index = focusIndex ?? (action === 'page' && !(choice.pinned && onPage) ? offset : currentIndex);
+    const targetPage = Math.floor(index / PAGE_SIZE);
+    if (index >= 0 && targetPage !== page) {
       setPages(previous => ({ ...previous, [mode]: targetPage }));
       return;
     }
-    if (revealRow(currentIndex)) lastReveal.current = revealKey;
-  }, [active, revealKey, currentIndex, page, mode]);
-
-  useLayoutEffect(() => {
-    if (!active || focusIndex === null) return;
-    revealRow(focusIndex, true);
-    setFocusIndex(null);
-  }, [active, focusIndex, page]);
-
-  useEffect(() => {
-    if (!active || lastFocusRequest.current === focusRequest) return;
+    recovery.current = null;
     lastFocusRequest.current = focusRequest;
-    const current = list.current?.querySelector<HTMLButtonElement>('[data-current="true"]');
-    if (current) revealRow(Number(current.dataset.tapeIndex), true);
-    else root.current?.focus({ preventScroll: true });
-  }, [active, focusRequest]);
+    lastReveal.current = revealKey;
+    if (focusIndex !== null) setFocusIndex(null);
+    const row = index < 0 ? null : list.current?.querySelector<HTMLButtonElement>(`[data-tape-index="${index}"]`);
+    if (action) {
+      const control = action === 'clear' ? sideControl.current
+        : root.current?.querySelector<HTMLButtonElement>('.tape-pagination button:enabled:focus')
+          ?? root.current?.querySelector<HTMLButtonElement>('.tape-pagination button:enabled');
+      if (row) revealTape(row, 'recover', control);
+      else if (control) focusTape(control);
+    } else if (navigate) {
+      const target = row ?? root.current;
+      if (target) focusTape(target);
+    } else if (row) revealTape(row, 'selection');
+  }, [active, focusRequest, focusIndex, revealKey, currentIndex, page, mode, choice.pinned, onPage, offset]);
 
   function inspect(row: TapeRow) {
     onFollow(false);
@@ -183,8 +187,14 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
   }
 
   function navigate(event: KeyboardEvent<HTMLElement>) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const target = event.target as HTMLElement;
+    // A held Enter follows focus from a disabled pager to another button.
+    if (event.key === 'Enter' && event.repeat && target.closest('button')) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const row = target.closest<HTMLButtonElement>('.lab-tape-row');
     if (target !== root.current && !row) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
@@ -208,12 +218,17 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
   }
 
   function movePage(next: number) {
+    recovery.current = 'page';
     onFollow(false);
     setPages(previous => ({ ...previous, [mode]: next }));
-    if (list.current) list.current.scrollTop = 0;
   }
 
-  const tabIndex = currentIndex >= offset && currentIndex < offset + PAGE_SIZE ? currentIndex : offset;
+  function clearBand() {
+    recovery.current = 'clear';
+    onClearBand();
+  }
+
+  const tabIndex = onPage ? currentIndex : offset;
 
   function stopFollowing() {
     if (follow && choice.group) onPin({ t: choice.group.t });
@@ -223,6 +238,7 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
   return <section ref={root} className="lab-tape-panel" aria-label="Execution tape" tabIndex={0} onKeyDown={navigate}
     onFocusCapture={event => {
       if (follow && choice.group && (event.target as HTMLElement).closest('.tape-detail')) stopFollowing();
+      if (event.target.matches(':focus-visible')) revealTape(event.target, 'focus');
     }}>
     <div className="lab-tape-toolbar">
       <div className="tape-modes" aria-label="Tape display unit">
@@ -230,10 +246,10 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
         <button type="button" aria-label="Individual prints" aria-pressed={mode === 'prints'} onClick={() => setMode('prints')}>Individual prints</button>
       </div>
       <label className="tape-minimum">Min <input aria-label="Minimum tape size" type="text" inputMode="decimal" autoComplete="off" spellCheck={false} value={minimum} aria-invalid={result?.invalid || undefined} onChange={event => setMinimum(event.target.value)} placeholder="0" /><span>{unit} / {mode === 'groups' ? 'group' : 'print'}</span></label>
-      <label className="tape-side">Side <select aria-label="Tape side" value={side} onChange={event => setSide(event.target.value as Side | 'all')}>
+      <label className="tape-side">Side <select ref={sideControl} aria-label="Tape side" value={side} onChange={event => setSide(event.target.value as Side | 'all')}>
         <option value="all">All sides</option><option value="buy">Buy</option><option value="sell">Sell</option><option value="unknown">Unknown</option>
       </select></label>
-      <button type="button" aria-label="Clear tape filters" disabled={!filtered} onClick={() => { setMinimum(''); setSide('all'); onClearBand(); }}>Clear filters</button>
+      <button type="button" aria-label="Clear tape filters" disabled={!filtered} onClick={() => { setMinimum(''); setSide('all'); clearBand(); }}>Clear filters</button>
       <div className="tape-transport">
         {historical ? <>
           <button type="button" aria-label="Follow tape" aria-pressed={follow} onClick={() => follow ? stopFollowing() : onFollow(true)}>Follow tape</button>
@@ -266,7 +282,7 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
         <span className="tape-cell-evidence" role="group" aria-label="All prints in cell">
           All in cell: <strong>{cellEvidence?.count ?? '—'}</strong> prints · <strong>{cellEvidence?.volume ?? '—'}</strong> {unit} · unfiltered
         </span>
-        <button type="button" aria-label="Clear tape price band" onClick={onClearBand}>Clear band</button>
+        <button type="button" aria-label="Clear tape price band" onClick={clearBand}>Clear band</button>
       </span> : <span>{selected ? `Interval ${timeLabel(series, selected.start)}–${timeLabel(series, selected.end)} · ${selected.closed ? 'closed' : 'partial'}` : 'No selected interval'}
         {selected && observedTimes && (observedTimes.first === observedTimes.last
           ? ` · one observed timestamp ${timeLabel(series, observedTimes.first)}`
@@ -274,9 +290,12 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
         {selected && !selected.closed && observedTimes && ` · last print +${elapsedLabel(observedTimes.last - selected.start)} of ${elapsedLabel(selected.end - selected.start)}`}
         {selected && !observedTimes && ' · observed print span unavailable'}</span>}
       <span>{mode === 'groups' ? band ? 'Whole groups with match' : 'Exact timestamp totals' : 'Individual print sizes'} · newest first{side !== 'all' && (mode === 'groups' ? ` · contains ${side}` : ` · ${side} only`)}</span>
-      <span className={choice.pinned ? 'tape-pin-status' : 'tape-choice-status'}>
-        {choice.pinned ? `Pinned${pin?.price !== undefined ? ` price ${pin.price} ${series.quote}` : ' timestamp group'}${choice.outside ? ' · outside filter' : ''}`
-          : choice.group ? follow ? `Following newest group · not pinned${choice.outside ? ' · outside filter' : ''}` : `${band ? 'Largest match' : filtered ? 'Largest matching group' : 'Largest group in interval'} · not pinned` : 'No matching group'}
+      <span className={choice.pinned ? 'tape-pin-status' : 'tape-choice-status'} aria-live="polite" aria-atomic="true">
+        {choice.pinned && pin ? <>
+          {pinLabel(choice.group, pin, series.quote)}{filterStatus}
+          {choice.via && ` · group matches ${choice.via.side} at ${choice.via.price}`}
+        </> : choice.group && follow ? `Following newest group · not pinned${filterStatus}`
+          : result?.invalid ? 'Invalid minimum' : choice.group ? `${band ? 'Largest match' : filtered ? 'Largest matching group' : 'Largest group in interval'} · not pinned` : 'No matching group'}
       </span>
     </div>
     <div className="lab-tape-body">
@@ -284,8 +303,8 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
         <div className="tape-visible-share" title={band && mode === 'groups'
           ? 'Whole groups containing a match, including prints outside the cell band, across every tape page; compared with all admitted interval prints'
           : 'Matching observations across every tape page, compared with all admitted interval prints'}>
-          <span>{band && mode === 'groups' ? 'Whole groups' : 'Visible'} <strong>{observed ? result?.count ?? 0 : '—'}</strong> / {observed ? selected?.prints.length : '—'} prints</span>
-          <span><strong>{observed ? result?.volume ?? '0' : '—'}</strong> / {observed ? selected?.volume : '—'} {unit} <small>({observed && result && selected ? tapeShare(result.volume, selected.volume) : '—'})</small></span>
+          <span>{band && mode === 'groups' ? 'Whole groups' : 'Visible'} <strong>{matches?.count ?? '—'}</strong> / {observed ? selected?.prints.length : '—'} prints</span>
+          <span><strong>{matches?.volume ?? '—'}</strong> / {observed ? selected?.volume : '—'} {unit} <small>({matches && selected ? tapeShare(matches.volume, selected.volume) : '—'})</small></span>
         </div>
         <div ref={list} className="tape-list-scroll">
           <div className="tape-columns" aria-hidden="true"><span>{series.basis === 'utc' ? 'Time · UTC' : 'Admission · elapsed'}</span><span>Side</span><span>Prints</span><span>Price · {series.quote}</span><span>Size · {unit}</span></div>
@@ -313,7 +332,7 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
         </div>
         <div className="tape-pagination">
           {pageCount > 1 && <button type="button" aria-label="Previous tape page" disabled={page === 0} onClick={() => movePage(page - 1)}>← Previous</button>}
-          <span>{rowCount ? offset + 1 : 0}–{Math.min(offset + PAGE_SIZE, rowCount)} / {rowCount} {mode === 'groups' ? 'groups' : 'prints'}</span>
+          <span>{result?.invalid ? 'Invalid minimum' : `${rowCount ? offset + 1 : 0}–${Math.min(offset + PAGE_SIZE, rowCount)} / ${rowCount} ${mode === 'groups' ? 'groups' : 'prints'}`}</span>
           {pageCount > 1 && <button type="button" aria-label="Next tape page" disabled={page + 1 >= pageCount} onClick={() => movePage(page + 1)}>Next →</button>}
         </div>
       </section>

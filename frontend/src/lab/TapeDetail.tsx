@@ -5,6 +5,7 @@ import { timeLabel } from './model';
 import type { Bin, Print, Series } from './model';
 import { tapeShare } from './tape-model';
 import type { TapeGroup, TapePin } from './tape-model';
+import { focusTape, revealTape } from './tape-viewport';
 import './tape-detail.css';
 
 type Props = {
@@ -32,19 +33,6 @@ function sides(prints: readonly Print[]): string {
   return 'Unknown side';
 }
 
-function revealRow(list: HTMLOListElement | null, index: number, through = index) {
-  const row = list?.querySelector<HTMLButtonElement>(`[data-detail-index="${index}"]`);
-  const region = list?.closest<HTMLElement>('.tape-detail-evidence');
-  if (!row || !region) return;
-  const bounds = region.getBoundingClientRect(), target = row.getBoundingClientRect();
-  const heading = region.querySelector<HTMLElement>('.tape-detail-grid-heading');
-  const top = heading ? heading.getBoundingClientRect().bottom : bounds.top;
-  const last = through === index ? row : list?.querySelector<HTMLButtonElement>(`[data-detail-index="${through}"]`) ?? row;
-  const bottom = Math.min(last.getBoundingClientRect().bottom, target.top + Math.max(0, bounds.bottom - top));
-  if (bottom > bounds.bottom) region.scrollTop += bottom - bounds.bottom;
-  else if (target.top < top) region.scrollTop -= top - target.top;
-}
-
 function Attribution({ print }: { print: Print }) {
   return <details className="tape-detail-attribution">
     <summary>Attribution & clocks</summary>
@@ -70,6 +58,8 @@ export function TapeDetail({ series, bin, group, pin, onPin, onSeek }: Props) {
   const evidence = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const pendingFocus = useRef<number | null>(null);
+  const pager = useRef<HTMLElement>(null);
+  const pagingByButton = useRef(false);
   const rowFocused = useRef(false);
   const previous = useRef<{ scope: string; view: View; page: number; selection: string } | null>(null);
   const scope = `${series.key}:${series.basis}:${group.t}`;
@@ -112,6 +102,11 @@ export function TapeDetail({ series, bin, group, pin, onPin, onSeek }: Props) {
     setPaging({ scope, selection, prices: view === 'prices' ? next : pricePage, prints: view === 'prints' ? next : printPage });
   }
 
+  function browsePage(next: number) {
+    pagingByButton.current = true;
+    changePage(next);
+  }
+
   function changeView(next: View) {
     if (next === view) return;
     pendingFocus.current = null;
@@ -121,6 +116,10 @@ export function TapeDetail({ series, bin, group, pin, onPin, onSeek }: Props) {
       prints: next === 'prints' ? Math.floor(Math.max(0, pinnedPrint) / PAGE_SIZE) : printPage,
     });
     setView(next);
+  }
+
+  function detailRow(index: number) {
+    return list.current?.querySelector<HTMLButtonElement>(`[data-detail-index="${index}"]`);
   }
 
   function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -136,8 +135,10 @@ export function TapeDetail({ series, bin, group, pin, onPin, onSeek }: Props) {
     if (nextPage !== page) {
       changePage(nextPage);
       pendingFocus.current = next;
-    } else list.current?.querySelector<HTMLButtonElement>(`[data-detail-index="${next}"]`)?.focus({ preventScroll: true });
-    if (nextPage === page) revealRow(list.current, next);
+    } else {
+      const row = detailRow(next);
+      if (row) focusTape(row);
+    }
   }
 
   useLayoutEffect(() => {
@@ -151,14 +152,17 @@ export function TapeDetail({ series, bin, group, pin, onPin, onSeek }: Props) {
       }
     }
     previous.current = { scope, view, page, selection };
+    const control = pagingByButton.current
+      ? pager.current?.querySelector<HTMLButtonElement>('button:enabled:focus') ?? pager.current?.querySelector<HTMLButtonElement>('button:enabled')
+      : null;
+    pagingByButton.current = false;
     if (pendingFocus.current !== null) {
-      const index = pendingFocus.current;
+      const row = detailRow(pendingFocus.current);
       pendingFocus.current = null;
-      list.current?.querySelector<HTMLButtonElement>(`[data-detail-index="${index}"]`)?.focus({ preventScroll: true });
-      revealRow(list.current, index);
-    } else if (prior && (prior.view !== view || prior.selection !== selection)) {
+      if (row) focusTape(row);
+    } else if (prior && (prior.view !== view || prior.selection !== selection || prior.page !== page)) {
       const index = view === 'prices' ? pinnedLevel : pinnedPrint;
-      if (index >= 0) {
+      if (index >= offset && index < offset + PAGE_SIZE) {
         let through = index;
         if (view === 'prints' && activePin?.ordinal === undefined && pinnedPrice !== undefined) {
           const end = Math.min(group.prints.length, (page + 1) * PAGE_SIZE);
@@ -168,10 +172,11 @@ export function TapeDetail({ series, bin, group, pin, onPin, onSeek }: Props) {
             through++;
           }
         }
-        revealRow(list.current, index, through);
-      }
+        const row = detailRow(index);
+        if (row) revealTape(row, control ? 'recover' : 'selection', control, through === index ? null : detailRow(through));
+      } else if (control) focusTape(control);
     }
-  }, [page, view, scope, selection, pinnedLevel, pinnedPrint, pinnedPrice, activePin?.ordinal, group.prints]);
+  }, [page, pages, offset, view, scope, selection, pinnedLevel, pinnedPrint, pinnedPrice, activePin?.ordinal, group.prints]);
 
   return <section className="tape-detail" aria-label="Timestamp evidence">
     <header className="tape-detail-header">
@@ -253,10 +258,10 @@ export function TapeDetail({ series, bin, group, pin, onPin, onSeek }: Props) {
     </details>
     </div>
 
-    {pages > 1 && <nav className="tape-detail-pagination" aria-label={view === 'prices' ? 'Price pages' : 'Constituent pages'}>
-      <button type="button" aria-label={view === 'prices' ? 'Previous price page' : 'Previous constituent page'} disabled={page === 0} onClick={() => changePage(page - 1)}>Previous</button>
+    {pages > 1 && <nav ref={pager} className="tape-detail-pagination" aria-label={view === 'prices' ? 'Price pages' : 'Constituent pages'}>
+      <button type="button" aria-label={view === 'prices' ? 'Previous price page' : 'Previous constituent page'} disabled={page === 0} onClick={() => browsePage(page - 1)}>Previous</button>
       <span>{offset + 1}–{Math.min(offset + PAGE_SIZE, total)} / {total}</span>
-      <button type="button" aria-label={view === 'prices' ? 'Next price page' : 'Next constituent page'} disabled={page + 1 === pages} onClick={() => changePage(page + 1)}>Next</button>
+      <button type="button" aria-label={view === 'prices' ? 'Next price page' : 'Next constituent page'} disabled={page + 1 === pages} onClick={() => browsePage(page + 1)}>Next</button>
     </nav>}
 
     <p className="tape-detail-caution">{native ? 'Frontier ties: original receipts may differ; no order implied.' : 'Timestamp ties: execution order unknown.'} No parent-order identity.</p>

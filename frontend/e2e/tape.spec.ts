@@ -108,6 +108,132 @@ async function expectContained(page: Page, locator: Locator) {
   })).toBe(true);
 }
 
+async function expectExposed(page: Page, target: Locator, below?: 'columns' | 'ticket') {
+  // Never scroll or focus the target to make this assertion pass. The sticky
+  // header can cover a row even when all its clipping ancestors contain it.
+  await expectContained(page, target);
+  await expect.poll(() => target.evaluate((element, below) => {
+    const bounds = element.getBoundingClientRect();
+    if (below) {
+      const header = below === 'columns' ? element.closest('.tape-list-scroll')?.querySelector('.tape-columns')
+        : element.closest('.tape-detail')?.querySelector('.tape-detail-header');
+      if (!header || bounds.top < header.getBoundingClientRect().bottom - 1) return false;
+    }
+    const x = bounds.left + bounds.width / 2;
+    return [bounds.top + 1, bounds.bottom - 1].every(y => element.contains(document.elementFromPoint(x, y)));
+  }, below)).toBe(true);
+}
+
+const expectRevealed = (page: Page, row: Locator) => expectExposed(page, row, 'columns');
+
+async function holdEnter(page: Page, pager: Locator) {
+  await pager.focus();
+  await page.keyboard.down('Enter');
+  // Wait for the endpoint handoff, then repeat on the actual focus recipient.
+  await expect(pager).toBeDisabled();
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+}
+
+async function expectTicket(detail: Locator, time: string, ordinal: number) {
+  await expect(detail.getByRole('heading', { level: 3 })).toHaveText(time);
+  await expect(detail.getByText(`Pinned record #${ordinal}`, { exact: true })).toBeVisible();
+}
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+  async function filteredPrints(display: { page: Page; api: APIRequestContext }, start: number, side: 'buy' | 'sell') {
+    const study = await historical(display.page, display.api);
+    await study.page.setViewportSize(viewport);
+    await event(study.lab, start).click();
+    await study.openTape();
+    await study.tape.getByRole('button', { name: 'Individual prints', exact: true }).click();
+    await study.tape.getByRole('combobox', { name: 'Tape side', exact: true }).selectOption(side);
+    return study;
+  }
+
+  test(`tape continuity: clear reveals the second identical B sell at ${viewport.width}`, async ({ display }) => {
+    const { page, tape, detail, finish } = await filteredPrints(display, b, 'sell');
+    const twins = tape.getByRole('button', { name: /^Inspect print 04:08:40\.612\b.*Sell.*\b64923\b.*\b0\.00018\b.*constituent (9|12)$/ });
+    await expect(twins).toHaveCount(2);
+    const row = twins.last();
+    await expect(row).toHaveAccessibleName(/constituent 12$/);
+    await row.click();
+    await tape.getByRole('button', { name: 'Clear tape filters', exact: true }).click();
+    await expect(tape).toContainText('1–25 / 29 prints');
+    await expect(twins.first()).toHaveAttribute('aria-pressed', 'false');
+    await expect(row).toHaveAttribute('aria-pressed', 'true');
+    await expectTicket(detail, '04:08:40.612', 12);
+    await expectRevealed(page, row);
+    await expectExposed(page, tape.locator(':focus:enabled'));
+    await finish();
+  });
+
+  test(`tape continuity: held Enter on Previous preserves the off-page A buy at ${viewport.width}`, async ({ display }) => {
+    const { page, tape, detail, finish } = await filteredPrints(display, a, 'buy');
+    const row = tape.getByRole('button', { name: /^Inspect print 04:08:10\.593\b.*Buy.*\b64931\b.*\b0\.01203\b.*constituent 1$/ });
+    await row.click();
+    await tape.getByRole('button', { name: 'Clear tape filters', exact: true }).click();
+    await expect(tape).toContainText('26–32 / 32 prints');
+    await expectRevealed(page, row);
+    await holdEnter(page, tape.getByRole('button', { name: 'Previous tape page', exact: true }));
+    await expect(tape).toContainText('1–25 / 32 prints');
+    await expect(row).toHaveCount(0);
+    await expectTicket(detail, '04:08:10.593', 1);
+    await expectExposed(page, tape.locator(':focus:enabled'));
+
+    // Compact paging can hand focus to the first row rather than Next.
+    await tabTo(page, tape.getByRole('button', { name: 'Next tape page', exact: true }));
+    await page.keyboard.press('Enter');
+    await expect(tape).toContainText('26–32 / 32 prints');
+    await expect(row).toHaveAttribute('aria-pressed', 'true');
+    await expectRevealed(page, row);
+    await finish();
+  });
+
+  test(`tape continuity: held Enter advances once and return reveals record #1 of 44 at ${viewport.width}`, async ({ display }) => {
+    const { page, lab, tape, detail, openTape, finish } = await historical(display.page, display.api);
+    await page.setViewportSize(viewport);
+    await event(lab, Date.UTC(2026, 10, 17, 4, 6)).click();
+    await openTape();
+    await tape.getByRole('button', { name: /^Inspect group 04:06:04\.616\b.*44 prints/ }).click();
+    await detail.getByRole('button', { name: 'All group prints', exact: true }).click();
+    const first = constituent(detail, 1);
+    await first.press('Enter');
+    await expect(first).toHaveAttribute('aria-pressed', 'true');
+    await holdEnter(page, detail.getByRole('button', { name: 'Next constituent page', exact: true }));
+    await expect(detail).toContainText('26–44 / 44');
+    await expectTicket(detail, '04:06:04.616', 1);
+    await expectExposed(page, detail.locator(':focus:enabled'));
+
+    await tabTo(page, detail.getByRole('button', { name: 'Previous constituent page', exact: true }));
+    await page.keyboard.press('Enter');
+    await expect(detail).toContainText('1–25 / 44');
+    await expect(first).toHaveAttribute('aria-pressed', 'true');
+    await expectTicket(detail, '04:06:04.616', 1);
+    await expectExposed(page, first, 'ticket');
+    await expectExposed(page, detail.locator(':focus:enabled'));
+    await finish();
+  });
+}
+
+test('tape continuity: T reveals A and an arrow alone pins the neighboring group at 390', async ({ display }) => {
+  const { page, lab, tape, detail, clock, finish } = await historical(display.page, display.api);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await event(lab, a).click();
+  await lab.getByRole('slider', { name: 'Inspect flow interval', exact: true }).press('t');
+  const largest = tape.getByRole('button', { name: /^Inspect group 04:08:13\.457\b/ });
+  await expect(largest).toBeFocused();
+  await expectRevealed(page, largest);
+  await page.keyboard.press('ArrowUp');
+  const neighbor = tape.getByRole('button', { name: /^Inspect group 04:08:13\.528\b/ });
+  await expect(neighbor).toBeFocused();
+  await expect(neighbor).toHaveAttribute('aria-pressed', 'true');
+  await expectRevealed(page, neighbor);
+  await expect(detail.getByRole('heading', { level: 3 })).toHaveText('04:08:13.528');
+  await expect(clock).toHaveValue(String(initial));
+  await finish();
+});
+
 for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 1080 }]) {
   test(`BTC A/B distinguishes group size, print size and price concentration at ${viewport.width}`, async ({ display }) => {
     const { page, lab, clock, tape, detail, openTape, finish } = await historical(display.page, display.api);
@@ -198,6 +324,140 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 108
     await expect(printRows(tape)).toHaveCount(0);
     await expect(constituent(detail, 9)).toHaveAttribute('aria-pressed', 'true');
     await expect(tape).toContainText(/outside.*filter/i);
+    await expect(clock).toHaveValue(String(initial));
+    await finish();
+  });
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 1080 }]) {
+  const keyboard = viewport.width === 1440;
+  for (const pin of [
+    { interval: a, filter: 'A Buy', matches: 10, total: 32, time: '04:08:10.593', ordinal: 1,
+      name: /^Inspect print 04:08:10\.593\b.*Buy.*\b64931\b.*\b0\.01203\b.*constituent 1\b/,
+      record: /\bbuy\b.*\b64931\b.*\b0\.01203\b/i },
+    { interval: b, filter: 'B minimum 1', matches: 4, total: 29, time: '04:08:40.612', ordinal: 19,
+      name: /^Inspect print 04:08:40\.612\b.*Sell.*\b64919\b.*\b1\.15526\b.*constituent 19\b/,
+      record: /\bsell\b.*\b64919\b.*\b1\.15526\b/i },
+  ]) {
+    test(`pin recovery ${pin.filter} → all prints at ${viewport.width}`, async ({ display }) => {
+      const { page, lab, clock, tape, detail, openTape, finish } = await historical(display.page, display.api);
+      await page.setViewportSize(viewport);
+      await event(lab, pin.interval).click();
+      await openTape();
+      await detail.getByRole('button', { name: 'All group prints', exact: true }).click();
+      await tape.getByRole('button', { name: 'Individual prints', exact: true }).click();
+      const side = tape.getByRole('combobox', { name: 'Tape side', exact: true });
+      const minimum = tape.getByRole('textbox', { name: 'Minimum tape size', exact: true });
+      if (pin.interval === a) await side.selectOption('buy');
+      else await minimum.fill('1');
+      const rows = printRows(tape);
+      await expect(rows).toHaveCount(pin.matches);
+      const row = tape.getByRole('button', { name: pin.name });
+      if (keyboard) {
+        await tabTo(page, rows.first());
+        // A is the last buy; B is the third qualifying print, not the
+        // adjacent 1.00224 sell at the very same timestamp and price.
+        if (pin.interval === a) await page.keyboard.press('End');
+        else {
+          await page.keyboard.press('ArrowDown');
+          await page.keyboard.press('ArrowDown');
+        }
+        await expect(row).toBeFocused();
+        await page.keyboard.press('Enter');
+      } else await row.click();
+
+      const expectRecord = async () => {
+        await expect(detail.getByRole('heading', { level: 3 })).toHaveText(pin.time);
+        const selected = constituent(detail, pin.ordinal);
+        await expect(selected).toHaveAccessibleName(pin.record);
+        await expect(selected).toHaveAttribute('aria-pressed', 'true');
+        await expect(detail.getByRole('button', { name: /^Select constituent /, pressed: true })).toHaveCount(1);
+      };
+      await expect(row).toHaveAttribute('aria-pressed', 'true');
+      await expectRecord();
+
+      const observations = tape.getByRole('region', { name: 'Tape observations', exact: true });
+      const previous = observations.getByRole('button', { name: 'Previous tape page', exact: true });
+      const next = observations.getByRole('button', { name: 'Next tape page', exact: true });
+      const expectRecovered = async () => {
+        await expect(observations).toContainText(`26–${pin.total} / ${pin.total} prints`);
+        await expect(rows).toHaveCount(pin.total - 25);
+        await expect(previous).toBeEnabled();
+        await expect(next).toBeDisabled();
+        await expect(row).toHaveAttribute('aria-pressed', 'true');
+        await expectRevealed(page, row);
+        await expectRecord();
+      };
+      const activate = (control: Locator) => keyboard ? control.press('Enter') : control.click();
+      await activate(tape.getByRole('button', { name: 'Clear tape filters', exact: true }));
+      await expect(side).toHaveValue('all');
+      await expect(minimum).toHaveValue('');
+      await expectRecovered();
+      await expect.poll(() => tape.evaluate(element => {
+        const active = document.activeElement;
+        return active !== null && element.contains(active) && !active.matches(':disabled');
+      })).toBe(true);
+      await page.keyboard.press('Tab');
+      await expectTapeFocus(tape);
+
+      // Browsing elsewhere is deliberate. Even inspecting the same ticket
+      // in another detail view must not yank the list back to the pin.
+      await activate(previous);
+      await expect(rows).toHaveCount(25);
+      await expectRecord();
+      await activate(detail.getByRole('button', { name: 'Exact prices', exact: true }));
+      await activate(detail.getByRole('button', { name: 'All group prints', exact: true }));
+      await expect(observations).toContainText(`1–25 / ${pin.total} prints`);
+      await expect(previous).toBeDisabled();
+      await expect(next).toBeEnabled();
+      await expect(row).toHaveCount(0);
+      await expectRecord();
+      await activate(next);
+      await expectRecovered();
+      await expect(clock).toHaveValue(String(initial));
+      await finish();
+    });
+  }
+
+  test(`pin recovery mixed group retains the excluded sell under Buy at ${viewport.width}`, async ({ display }) => {
+    const { page, lab, clock, tape, detail, openTape, finish } = await historical(display.page, display.api);
+    await page.setViewportSize(viewport);
+    await event(lab, a).click();
+    await openTape();
+    await tape.getByRole('button', { name: 'Individual prints', exact: true }).click();
+    const sell = tape.getByRole('button', { name: /^Inspect print 04:08:13\.950?\b.*Sell.*\b64930\b.*0\.01232\b/ });
+    await sell.click();
+    await detail.getByRole('button', { name: 'All group prints', exact: true }).click();
+    const excluded = constituent(detail, 1), matching = constituent(detail, 2);
+    await expect(excluded).toHaveAttribute('aria-pressed', 'true');
+    await tape.getByRole('combobox', { name: 'Tape side', exact: true }).selectOption('buy');
+    await expect(sell).toHaveCount(0);
+    const warning = /outside\s+filter/i;
+    const outside = tape.getByText(warning);
+    await expect(outside.first()).toBeVisible();
+    await tape.getByRole('button', { name: 'Timestamp groups', exact: true }).press('Enter');
+    const group = tape.getByRole('button', { name: /^Inspect group 04:08:13\.950?\b/ });
+    await expect(group).toHaveAccessibleName(/Mixed.*\b2 prints\b.*64930.*64931.*\b0\.04034\b/);
+    await expectRevealed(page, group);
+    await expect(detail.getByRole('heading', { level: 3 })).toHaveText(/^04:08:13\.950?$/);
+    await expect(detail.getByRole('button', { name: /^Select constituent / })).toHaveCount(2);
+    await expect(excluded).toHaveAccessibleName(/\bsell\b.*64930.*0\.01232\b/i);
+    await expect(matching).toHaveAccessibleName(/\bbuy\b.*64931.*0\.02802\b/i);
+    await expect(excluded).toHaveAttribute('aria-pressed', 'true');
+    await expect(matching).toHaveAttribute('aria-pressed', 'false');
+    await expect(outside.first()).toBeVisible();
+    await expectContained(page, outside.first());
+
+    // The disclosure follows the selected record, not just the mixed group.
+    await matching.press('Enter');
+    await expect(matching).toHaveAttribute('aria-pressed', 'true');
+    await expect(excluded).toHaveAttribute('aria-pressed', 'false');
+    // A persistent per-row warning on the unselected sell is still truthful.
+    const sellRecord = detail.getByRole('listitem').filter({ hasText: '0.01232' });
+    await expect(outside).toHaveCount(await sellRecord.getByText(warning).count());
+    await excluded.click();
+    await expect(excluded).toHaveAttribute('aria-pressed', 'true');
+    await expect(outside.first()).toBeVisible();
     await expect(clock).toHaveValue(String(initial));
     await finish();
   });

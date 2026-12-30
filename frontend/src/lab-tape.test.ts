@@ -6,8 +6,8 @@ import type { StudyMarket } from './history/study-model.ts';
 import { analyze, hasKnownSide } from './lab/model.ts';
 import type { Bin, Print, Series } from './lab/model.ts';
 import { studySeries } from './lab/sources.ts';
-import { filterTape, summarizeTape, tapeShare } from './lab/tape-model.ts';
-import type { TapeFilter, TapeSummary } from './lab/tape-model.ts';
+import { filterTape, resolveTapePin, summarizeTape, tapeShare } from './lab/tape-model.ts';
+import type { TapeFilter, TapePin, TapeSummary } from './lab/tape-model.ts';
 
 const NS = 1_000_000_000n;
 const MS = 1_000_000n;
@@ -206,6 +206,28 @@ test('ties contain mixed sides and distinct duplicates; side and half-open price
   assert.deepEqual(duplicates.rows.map(row => row.print), [first, duplicate]);
   const zero = filtered(summary, { mode: 'prints', side: 'unknown', minimum: '0' });
   assert.deepEqual([zero.count, zero.volume, zero.rows[0]!.ordinal], [1, '0', 3]);
+});
+
+test('a retained tie distinguishes an excluded record or price from the execution qualifying the group', () => {
+  const sell = print(1, '2', 'sell', '41');
+  const buy = print(1, '1', 'buy', '41.0');
+  const other = print(1, '1', 'buy', '42');
+  const summary = summarizeTape(binAt(series([sell, buy, other, { ...sell }]), NS));
+  const locate = (pin: TapePin, filter: TapeFilter) => resolveTapePin(filterTape(summary, filter).rows, pin, filter);
+  const groups: TapeFilter = { mode: 'groups', side: 'buy', minimum: '6', band: { low: '41', high: '42' } };
+  const price = { t: NS, price: '41' };
+  const duplicate = { ...price, ordinal: 3 };
+  assert.deepEqual(locate(duplicate, groups), { index: 0, via: buy });
+  assert.deepEqual(locate(price, groups), { index: 0, via: undefined }, 'a buy at the same price qualifies');
+  assert.deepEqual(locate({ ...price, ordinal: 1 }, groups), { index: 0, via: undefined }, 'minimum applies to the group');
+  assert.deepEqual(locate({ t: NS }, groups), { index: 0, via: undefined });
+  assert.deepEqual(locate({ t: NS, price: '42' }, groups), { index: 0, via: buy }, 'the upper bound excludes this buy');
+  assert.deepEqual(locate(price, { ...groups, band: { low: '42', high: '43' } }), { index: 0, via: other });
+  assert.deepEqual(locate(price, { ...groups, minimum: '6.01' }), { index: -1, via: undefined });
+  const prints: TapeFilter = { mode: 'prints', side: 'buy', minimum: '1' };
+  assert.equal(locate(duplicate, prints).index, -1, 'another record at the same price cannot replace the sell');
+  assert.equal(locate(duplicate, { ...prints, side: 'sell' }).index, 1);
+  assert.equal(locate(duplicate, { ...prints, side: 'all' }).index, 3);
 });
 
 test('aggregate evidence is permutation invariant while source enumeration, duplicate identity and ordinals are retained', () => {
