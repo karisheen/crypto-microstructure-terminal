@@ -268,8 +268,10 @@ export function Tape({ series, selected, pin, onPin, band, onClearBand, onSeek, 
         </span>
         <button type="button" aria-label="Clear tape price band" onClick={onClearBand}>Clear band</button>
       </span> : <span>{selected ? `Interval ${timeLabel(series, selected.start)}–${timeLabel(series, selected.end)} · ${selected.closed ? 'closed' : 'partial'}` : 'No selected interval'}
-        {selected && observedTimes && ` · observed print span ${timeLabel(series, observedTimes.first)}–${timeLabel(series, observedTimes.last)} (${elapsedLabel(observedTimes.last - observedTimes.first)})`}
-        {selected && !selected.closed && ` · latest admitted print ${observedTimes ? `${elapsedLabel(observedTimes.last - selected.start)} / ${elapsedLabel(selected.end - selected.start)} scheduled` : 'unavailable'}`}
+        {selected && observedTimes && (observedTimes.first === observedTimes.last
+          ? ` · one observed timestamp ${timeLabel(series, observedTimes.first)}`
+          : ` · observed print span ${timeLabel(series, observedTimes.first)}–${timeLabel(series, observedTimes.last)} (${elapsedLabel(observedTimes.last - observedTimes.first)})`)}
+        {selected && !selected.closed && observedTimes && ` · last print +${elapsedLabel(observedTimes.last - selected.start)} of ${elapsedLabel(selected.end - selected.start)}`}
         {selected && !observedTimes && ' · observed print span unavailable'}</span>}
       <span>{mode === 'groups' ? band ? 'Whole groups with match' : 'Exact timestamp totals' : 'Individual print sizes'} · newest first{side !== 'all' && (mode === 'groups' ? ` · contains ${side}` : ` · ${side} only`)}</span>
       <span className={choice.pinned ? 'tape-pin-status' : 'tape-choice-status'}>

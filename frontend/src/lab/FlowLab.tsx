@@ -391,7 +391,7 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
           </div>
         </details>
         <div className="flow-lab-coverage">
-          <span className="flow-lab-observed" title={`Requested window ${requestedRange}; observed range ${observedRange}; start inclusive, end exclusive`}>Observed <strong>{observedRange}</strong></span>
+          <span className="flow-lab-observed" title={`Requested window ${requestedRange}; observed range ${observedRange}; start inclusive, end exclusive`}>Observed <strong>{observedRange}</strong>{observedStart < series.end && ' · end exclusive'}</span>
           <span className="flow-lab-secondary-coverage" title="Eligible prints in the displayed intervals"><strong>{observed.prints.toLocaleString()}</strong> prints</span>
           <span className="flow-lab-secondary-coverage"><strong>{observed.closed}</strong> closed <span className="flow-lab-partial">/ {bins.length - observed.closed} partial</span></span>
           <span className="flow-lab-secondary-coverage" title="Depth observations in the source window, not a continuous book"><strong>{series.books.length.toLocaleString()}</strong> depth samples</span>
@@ -410,7 +410,9 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
         <div className="flow-lab-trace-control">
           <button ref={traceButton} type="button" aria-label="Trace level" aria-keyshortcuts="L" aria-pressed={traceVisible}
             title="Trace level · L" disabled={target === null} onClick={openTrace}>Trace level <kbd aria-hidden="true">L</kbd></button>
-          <span className="flow-lab-trace-hint">{target === null ? 'Pin a Tape price or Depth row.' : traceVisible ? 'L returns to events.' : 'L opens the level trace.'}</span>
+          <span className="flow-lab-trace-hint">{target === null ? 'Pin a Tape price or Depth row.' : traceVisible
+            ? target.kind === 'print' ? <>Pin {target.price} · {timeLabel(series, target.t)}</> : 'L returns to events.'
+            : 'L opens the level trace.'}</span>
         </div>
         <label>Interval <select aria-label="Flow interval" value={seconds} onChange={event => setSeconds(Number(event.target.value))}>
           <option value="5">5s</option><option value="10">10s</option><option value="15">15s</option><option value="30">30s</option>

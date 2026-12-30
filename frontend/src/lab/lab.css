@@ -55,7 +55,7 @@
 .flow-lab-switch { display: inline-flex; flex: none; gap: 0; }
 .flow-lab-switch kbd, .flow-lab-trace-control kbd { margin-left: 4px; padding: 0 3px; border: 1px solid currentColor; color: var(--text-secondary); font: 10px/1.2 var(--font-mono, monospace); }
 .flow-lab-trace-control { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 7px; min-width: 0; }
-.flow-lab-trace-hint { flex: 0 0 24ch; width: 24ch; color: var(--text-secondary); font-size: 10px; }
+.flow-lab-trace-hint { flex: 0 0 24ch; width: 24ch; color: var(--text-secondary); font-size: 10px; overflow-wrap: anywhere; }
 .flow-lab-switch button + button { margin-left: -1px; }
 .flow-lab-switch button[aria-pressed='true'] { z-index: 1; }
 .flow-lab-navigation { display: flex; align-items: center; min-width: 0; gap: 4px; }

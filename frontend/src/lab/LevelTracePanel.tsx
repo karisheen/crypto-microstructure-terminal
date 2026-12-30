@@ -191,7 +191,7 @@ function TraceContent({ series, target, onClose, resolveDepth }: { series: Serie
     : undefined;
   return <aside className="level-trace" aria-label="Level investigation">
     <div className="level-trace-anchor">
-      <div className="level-trace-top"><span>Level investigation · {series.symbol}</span><button type="button" onClick={onClose}>Back to events</button></div>
+      <div className="level-trace-top"><span>Level investigation · {series.symbol}{trace && ' · records below ↓'}</span><button type="button" onClick={onClose}>Back to events</button></div>
       <header className="level-trace-identity">
         <h2>{group ? `[${target.price}, ${high ?? 'unavailable'})` : target.price} <small>{series.quote}</small></h2>
         <p>{target.kind === 'print' ? 'Pinned timestamp + price' : 'Selected sample'} · {anchor}</p>
@@ -217,7 +217,8 @@ function TraceContent({ series, target, onClose, resolveDepth }: { series: Serie
             <div className="level-trace-section-head"><strong>{!wide ? 'Closest strictly earlier book' : bracketed ? 'Dated book bracket' : 'Incomplete book bracket'}</strong><span>Observed, not a continuous quote</span></div>
             <div className="level-trace-endpoints">
               <BookObservation series={series} point={visibleEarlier} side={side} anchor={target.t} label="Earlier sample" />
-              {wide && <BookObservation series={series} point={later} side={side} anchor={series.end} label="Later sample" />}
+              {wide && <BookObservation series={series} point={later} side={side} anchor={series.end}
+                label={target.kind === 'print' && later ? `Later sample · ${elapsedLabel(later.book.t - target.t)} after pin` : 'Later sample'} />}
             </div>
             {target.kind === 'print' && !wide && earlier && !visibleEarlier && <p className="level-trace-prompt">Prior sample's source observation is at or after the pin; not a strictly earlier observation.</p>}
             {tied && <p className="level-trace-tied">{tied.book.observed === target.t ? 'Book observed at the pin' : 'Book sampled at the pin'} · sample {sampleClock(series, tied.book.t, target.t)}{tied.book.observed !== tied.book.t && ` · receipt ${sampleClock(series, tied.book.observed, target.t)}`} · {size(tied.size, unit)} {pointStatus(tied)} · ordering with tied prints unresolved.</p>}

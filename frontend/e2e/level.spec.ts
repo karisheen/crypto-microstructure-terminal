@@ -179,6 +179,7 @@ test('an exact BTC price keeps the timestamp and sample-interval arithmetic sepa
   await expect(lab.getByRole('button', { name: 'Trace level', exact: true })).toBeDisabled();
   await setClock(root, endSample - 1);
   const panel = await pinB(lab, tape, detail);
+  await expect(lab.locator('.flow-lab-observed')).toContainText('04:09:00.005 · end exclusive');
   await expect(panel).toContainText('64922');
   await expect(panel).toContainText('USDT');
   await expect(panel).toContainText('BTC');
@@ -226,6 +227,7 @@ test('an exact BTC price keeps the timestamp and sample-interval arithmetic sepa
   await expect(book).toContainText('04:08:00.021');
   await expect(book).toContainText('04:09:00.005');
   await expect(book).toContainText('age at exclusive cutoff 0.001s');
+  await expect(book).toContainText('19.393s after pin');
   await expect(book).toContainText('2.0026 BTC');
   await expect(book).toContainText('1.1048 BTC');
   await expect(book).toContainText('Displayed bid change (later − earlier)');
@@ -357,6 +359,8 @@ test.describe('mobile exact-price lesson containment', () => {
           bottom = Math.min(bottom, bounds.top + parent.clientTop + parent.clientHeight);
         }
       }
+      const source = element.closest('.flow-lesson-body')?.querySelector('.flow-lesson-source');
+      if (source && !source.contains(element)) top = Math.max(top, source.getBoundingClientRect().bottom);
       const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
       return {
         x, y,
@@ -448,13 +452,19 @@ test.describe('mobile exact-price lesson containment', () => {
         const row2 = secondRows.getByRole('listitem').nth(index);
         await reveal(row1);
         await visibleCenter(row2);
+        await visibleCenter(source);
+        await visibleCenter(lab.locator('.flow-lab-trace-hint'));
+        await expect(lab.locator('.flow-lab-trace-hint')).toContainText('Pin 64922 · 04:08:40.612');
         await visibleCenter(lesson.locator('[aria-label="Shared relative time"]').getByText(time, { exact: true }));
         await expect(row1).toContainText(time);
         await expect(row2).toContainText(time);
         await expect(row1).toContainText(firstBid);
         await expect(row2).toContainText(secondBid);
       }
-      for (const trace of [first, second]) await reveal(trace.locator('.flow-lesson-explanation'));
+      for (const trace of [first, second]) {
+        await reveal(trace.locator('.flow-lesson-explanation'));
+        await visibleCenter(source);
+      }
       await stableDocument();
     };
     await expect(samples).toHaveAttribute('aria-pressed', 'true');
