@@ -4,263 +4,154 @@
 
 *Read the flow. Replay the market. Test the hypothesis.*
 
-Tapephase is a self-hosted, multi-exchange crypto research terminal. Compare
-native spot and perpetual markets, inspect liquidity and order flow, or work
-offline with historical studies and deterministic recording replay.
+Tapephase is a self-hosted research terminal for crypto spot and perpetual
+futures. Compare native order books across exchanges, trace a price move back
+to the tape, and check which observations a study could have used at decision time.
+
+[Run locally](#run-the-terminal) · [Replay two BTC bursts](#replay-two-btc-selling-bursts) · [Run a research check](#quantitative-research) · [Operator manual](docs/QUICKSTART.md) · [CI](https://github.com/karisheen/crypto-microstructure-terminal/actions/workflows/offline.yml)
 
 <a href="docs/media/tapephase-midnight.png"><img src="docs/media/tapephase-midnight.png" width="1920" alt="Tapephase Terminal in Midnight showing the HYPE perpetual historical study from Hydromancer Reservoir, 17 November 2026 UTC: candles, sampled L2 and crossed fills"></a>
 
-*HYPE perpetual · actual Midnight UI · Hydromancer Reservoir, 2026-11-17 UTC.
-Historical 1m candles, once-per-minute top-20-per-side L2 and `crossed=true` fills;
-not live delivery, full depth or a complete tape.*
+*HYPE perpetual in Midnight · [Hydromancer Reservoir](docs/live-display/reservoir.md) ·
+17 November 2026 UTC. The offline study combines one-minute candles, one
+top-20 book sample per side per minute and crossed fills. The tape is partial.*
 
-Data: [Hydromancer Reservoir](https://reservoir.hydromancer.xyz), published by
-[Hydromancer B.V.](https://hydromancer.xyz), under
+[Hydromancer B.V.](https://hydromancer.xyz) publishes
+[Reservoir](https://reservoir.hydromancer.xyz) under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-Changes: filtered markets/time intervals, omitted account/order/trade identifiers,
-projected an offline subset, and rendered charts and derived summaries in this UI.
-[Source revision, exact scope and attribution](docs/live-display/reservoir.md).
-Independent presentation; no Hydromancer or Hyperliquid endorsement.
-
-[Start locally](#run-the-terminal) · [Operator manual](docs/QUICKSTART.md) · [Display guide](docs/live-display/README.md) · [System contracts](docs/CONTRACTS.md)
+Tapephase filters markets and time intervals, removes account, order and trade
+identifiers, and renders an offline subset with derived summaries.
+[Source revision, scope and attribution](docs/live-display/reservoir.md#data-credit-and-terms).
+Independent presentation without Hydromancer or Hyperliquid endorsement.
 
 ## Terminal features
 
-- **Browse native markets.** Press `/` outside text entry for **Discover all**:
-  search the admitted local catalog by exact identity, symbol, venue or product,
-  with quote/settlement/availability filters. This broad market modal is separate
-  from the compact **Monitored** quote list; browsing does not acquire data.
-- **Compare venues.** Monitor exact spot/perpetual listings, including Coinbase
-  Advanced and Kraken USD spots and Hyperliquid native products where permitted.
-  **Open** selects a primary; **Monitor**, analytical comparisons and context are
-  separate actions. Quote watches do not acquire every market's book or tape.
-- **Read order flow.** Follow price and volume alongside the ladder and tape.
-  Inspect footprint, volume profile, VWAP, cumulative delta and book imbalance.
-- **Study history.** Open the bundled Reservoir study without a provider connection,
-  or replay a separately authorized recording with its original delivery evidence.
-  The sampled historical study does not invent a delivery sequence.
-- **Investigate in Flow Lab.** From native **Resting**, open **Flow Lab** on the
-  last painted chart snapshot; or run `tapephase replay` and use **Flow Lab** beside
-  the historical transport. Inspect linked footprint/profile, sampled depth,
-  delta/CVD and candidate bursts. [Workflow and definitions](docs/live-display/reservoir.md#flow-lab).
-- **Compare observations, not positions.** **Perp lens** at a qualified Hyperliquid
-  default-perpetual primary compares supplied context with an explicit local pin.
-  Ordinary offline replay **Event Docket** pins compare exact event envelopes and
-  stage a delivery for an explicit seek. Neither feature records data or executes orders.
-- **Test a hypothesis.** Did the spread widen before a burst of buying, or after?
-  Develop a discretionary view, then use separately authorized data to test it
-  systematically under explicit cost and latency assumptions.
+| Workspace | What you can investigate |
+| --- | --- |
+| **Markets** | Press `/` outside a text field to browse **Discover all**. Compare exact listings by venue, product, quote and settlement. Browsing the local catalog opens no subscriptions. |
+| **Flow Lab** | Select an interval to link the footprint, volume profile, signed delta, cumulative volume delta (CVD), sampled depth and underlying prints. Bookmark two intervals to compare their price responses. |
+| **Perp lens** | Pin a qualified Hyperliquid observation and compare funding, open interest and mark or oracle prices on the same market and clock. |
+| **Recording and replay** | Replay a verified local recording with its original clocks and gaps. Use **Event Docket** to compare event details and stage an explicit seek. |
+| **Paper accounting** | Inspect spot IOC and isolated perpetual scenarios with explicit fees, latency, inventory, collateral and risk assumptions in ordinary operator mode. |
+| **Research tools** | Audit the depth available in an eligible native recording or run synthetic experiments on timing, data loss and selection bias. |
+
+## Replay two BTC selling bursts
+
+With the [macOS launcher](docs/QUICKSTART.md#tapephase-and-lob-on-macos) installed, run
+`tapephase replay`. From a [fresh checkout](#fresh-checkout), open the bundled
+historical study instead. Both routes work without a provider connection.
+
+1. Keep **BTC** selected, open **Flow Lab** and use the default **10-second** interval.
+2. Select **04:08:10 UTC** and choose **Bookmark interval**. Select **04:08:40 UTC** to open **Interval comparison**.
+3. Inspect the individual prints and **Final group age**. Then switch to **Depth map** to check the time of the book sample behind each observation.
+
+Signed delta is aggressive buy volume minus aggressive sell volume. Both
+intervals show net selling. Compare how price moved during and after each
+interval, in basis points (1 bp = 0.01%).
+
+| BTC perpetual · 17 November 2026 | 04:08:10–20 UTC | 04:08:40–50 UTC |
+| --- | ---: | ---: |
+| Signed delta, BTC | −4.99182 | −6.11926 |
+| In-bin response, bp | −0.1540 | +0.4438 |
+| Event VWAP → next VWAP, bp | −0.1976 | +0.4646 |
+| Final group → next VWAP, bp | −0.1748 | +0.0203 |
+
+**Why does the second response shrink from +0.4646 to +0.0203 basis points?**
+At 04:08:40.612, 21 sells account for 98.91% of the interval’s volume. They
+pull its volume-weighted average price (VWAP) toward 64,920 USDT. The final
+group trades at 64,923 USDT. Both calculations use the same next-interval
+VWAP of about 64,923.13 USDT. Only the starting price changes in
+`10,000 × (next VWAP / starting price − 1)`.
+
+Both intervals share the **04:08:00.021 UTC** book sample. Neither provides a fresh
+two-sided quote at the decision time. These comparisons describe observed prints
+and cannot establish an executable markout or identify a passive buyer.
+[Inspect the calculation and an ETH example](docs/live-display/reservoir.md#btc-benchmarks-and-an-eth-reset).
 
 <details>
-<summary>Historical workflow: switch BTC → HYPE and play at 4×</summary>
+<summary>Switch BTC → HYPE and play the historical study at 4×</summary>
 
 ![Tapephase in Midnight switching from BTC to HYPE perpetual and playing through the 04:10 UTC sampled book, using Hydromancer Reservoir data from 17 November 2026](docs/media/tapephase-market-switch.gif)
 
 *Actual UI · BTC → HYPE · 4× historical playback across the 04:10 UTC book sample,
 2026-11-17 · [Hydromancer Reservoir](https://reservoir.hydromancer.xyz).
-Once-per-minute top-20-per-side L2 and crossed fills, not continuous depth or live
-delivery; the source, CC BY 4.0 attribution and changes above apply to both assets.*
+The top 20 levels per side update once a minute. The source, CC BY 4.0
+attribution and changes above apply to both assets.*
 
 </details>
 
-The offline study offers exactly **BTC, ETH, SOL, HYPE, AAVE and PENDLE**
-Hyperliquid default perpetuals (`hyperliquid:info:perpetual:<symbol>`).
-All are USDC-settled; HYPE is USDC-quoted, the other five USDT-quoted.
-The playhead covers **2026-11-17 04:06:00–04:10:30 UTC**, initially paused at
-04:09:31. Books retain their source sample time between replacements; fills retain
-source timestamps, including ties. **Latest timestamp group** summarizes tied
-fills by count, side volumes and VWAP without inventing an internal execution
-order; stepping admits the group together. No intervening L2, receipt clock,
-complete order history, account data, mark or funding series is fabricated.
-[Open it locally](#run-the-terminal); it is neither a live feed nor native exchange
-recording replay.
+## Quantitative research
 
-**Try BTC → HYPE in Flow Lab.** Run `tapephase replay`, keep BTC selected and open
-**Flow Lab**. At the default 10-second interval, select a closed bucket, inspect
-its exact prints and **Bookmark interval**; select another bucket to compare.
-Switch to **Depth map** to check which minute-stamped book samples actually exist.
-Use **Jump to interval** to pause at a closed bucket's last included instant, never
-to reveal later data. Return with **Market overview**, choose HYPE and repeat
-within its own scope:
-BTC's USDT prices and HYPE's USDC prices are not interchangeable.
-For a benchmark comparison, select BTC **04:08:10** and **04:08:40 UTC** at
-10 seconds. The latter's **Event VWAP → next VWAP** is **+0.4646 bp**, but
-**Final group → next VWAP** is **+0.0203 bp**: most of the difference precedes
-classification and reflects the reference price, not an executable markout.
-Read **In-bin response** and **Final group age** alongside both.
-[BTC A/B and ETH reset examples](docs/live-display/reservoir.md#btc-benchmarks-and-an-eth-reset).
+**Can every burst have an observed outcome and still leave no bursts to compare?**
+The offline F10 experiment reproduces that failure using synthetic BTC perpetual
+quotes and trades. It runs independently of Flow Lab and the historical study.
 
-Native **Resting → Flow Lab** instead freezes the last painted chart at open;
-the underlying source continues. Close and reopen for a new snapshot. Native
-Flow Lab has no clock seek. Both paths label their source, clock and partial
-intervals; local bookmarks are not saved. Initial selection prefers the
-highest-volume qualifying burst, with closed/populated fallbacks; selection and
-ranking are retrospective, not advance alerts. Changing interval width preserves
-a manual selection's latest included instant, not its CVD run or classification.
-Multiples require a closed, positive-volume, fully known-side current interval
-and four adjacent qualifying closed intervals in the same segment. Both
-next-VWAP comparisons require the selected and immediately next intervals to
-qualify and close; neither enters candidate selection. Reservoir's exclusive
-cutoff is playhead + 1 ms; native uses the earlier of current time and requested
-end without that addition. Original native receipt evidence remains separate
-from the admission/replay frontier used for grouping; neither establishes
-publication or screen availability at a decision cutoff.
+From the repository root after [Python setup](#fresh-checkout), run the two
+scenarios below. They require no exchange connection or recording.
 
-Advancing playback does not repair unknown sides or gaps. Empty flow is
-unavailable, not zero; unknown-side-only flow has volume but no signed delta.
-Balanced known buys and sells can have genuine zero delta. Historical overview
-**observed signed total** starts at the extract start; Flow Lab's **CVD since**
-names the eligible run's start and reset cause. At ETH **04:09:49.999 UTC**,
-5-second CVD is **+0.7276 ETH** since 04:09:40 (**prior bin empty**), while
-10-second CVD and the observed signed total are **-286.6875 ETH**. The same
-fills can have different accumulation anchors after rebucketing; gaps stay gaps.
+```sh
+.venv/bin/python -B -m tools.qualify_flow --scenario lag-trap --campaign
+.venv/bin/python -B -m tools.qualify_flow --scenario combined --campaign
+```
 
-Native depth cells represent **`[low, high)` display bins**, not individual prices
-or necessarily exchange ticks. **Grid imbalance** describes those bounded cells;
-**Top-20 imbalance** describes Reservoir's sample. **±1 bp imbalance** instead
-requires independent coverage of both exact midpoint-band outer edges, includes
-both endpoints and uses pre-grid sizes. Missing coverage or a zero denominator
-is unavailable. The separate **common adaptive display OBI** uses a symmetric
-band limited by the shortest covered side across every eligible same-quote,
-verified-base member, not a fixed band, OFI or the merged ladder cap.
+Each campaign simulates five one-hour sessions with a decision every ten seconds.
+The report retains all **1,800 scheduled observations**, including failed or
+unavailable decisions. Read the pooled totals alongside each comparison.
 
-Eligible same-bin, same-side displayed rebounds do not establish actual refill;
-Reservoir's same-price comparisons are limited to sparse minute samples.
-**Book receipt age** and **Sample lag** separate underlying native book receipt
-from sampling; Reservoir has source-sample UTC only, not delivery latency.
-Missing depth is unknown, not zero. Source prices, sizes and exact totals remain
-exact; derived VWAP is approximate. Responses show four decimal bp with signed
-`<0.0001` for smaller nonzero values; multiples use two decimals. Thresholds use
-unrounded values. Candidate bursts, stalled response and fading flow describe
-observations, not trader identity, absorption proof or a price forecast.
-[Exact rules and limits](docs/live-display/reservoir.md#flow-lab-definitions).
+| Scenario | What the report shows | What to check |
+| --- | --- | --- |
+| `lag-trap` | All 100 on-time bursts have observed outcomes. Both burst comparisons retain **0 of 100**. | The earlier quote needed for the lagged return is stale before every burst. Only nonbursts survive the comparison. |
+| `combined` | 180 of 200 resolved triggers finish on time. Of those, 162 have usable outcomes. | Two successive 90% retention rates leave **81%** overall. All 1,729 paired quote and trade outcomes are zero even though the predictors vary. |
 
-**Perp lens pins need comparable clocks.** Same-scope observations must carry
-the same monitor-lifetime clock ID and increasing monotonic receipts; missing
-clock evidence never falls back to wall time. Funding retains its supplied rate,
-interval and payment semantics; an absent interval stays unknown. In ordinary
-replay **Event Docket**, a native rejection carries a continuity warning on both
-the selected event and its pin. Staging remains separate from pressing **Seek**.
-[Context and pin limits](docs/live-display/reservoir.md#separate-native-context-and-replay-pins).
+### What was known at the decision time?
 
-**Lists and refresh are explicit.** Favorites are passive exact IDs. Optional
-**Save list / Restore list / Forget list** store only a version and favorite/monitor
-IDs in browser-local storage, not observations; saved watches never auto-subscribe.
-Restore validates the whole list against current eligible metadata without
-substituting missing products. **Refresh listings → Refresh and reconnect** refreshes
-one selected venue only, after releasing this document's live owner and requiring
-other live owners to close. Success retains the exact eligible primary but resets
-to starter watches, not old comparisons/context; failure does not auto-reconnect.
-Neither action renews acquisition rights or the deadline.
-[Selection, saved lists and refresh](docs/live-display/README.md#select-monitor-and-inspect).
+A trade can reach the machine before the cutoff and reach the research consumer
+afterward. F10 assigns whole batches by application time, checks the health of
+the delivery path from receipt and freezes the inputs at the cutoff.
 
-**Precision is part of the evidence.** Native decimal strings and backend Decimal
-calculations are authoritative, not shortened labels or chart pixels. Quantities retain
-native base/contract units and pinned contract specifications; sorting/comparison
-requires matching economic legs, not just a shared ticker. USD, USDT and USDC,
-spot/perpetual products and wrapped assets remain distinct. Indicative comparisons
-supply neither FX conversion, consolidated liquidity nor executable spreads.
+```mermaid
+flowchart TD
+    Q["Best bid and offer"] --> A["Apply complete batches"]
+    T["Trade prints"] --> A
+    A --> D["Freeze inputs at cutoff D"]
+    H["Channel health and timing"] --> D
+    D --> W["Check completion before D + 250 ms"]
+    D --> Y["Measure midpoint change for 10 s from D + 250 ms"]
+    W --> S["Audit paired observations"]
+    Y --> S
+    H --> S
+```
 
-**Fresh quotes are not fresh depth.** Bid/ask and ticker last have their own
-freshness and provenance. Ticker last is not an individually inspected execution.
-Native depth and individual trades, where supplied, belong to explicitly selected
-analytical subscriptions; their readiness is independent of quotes and candles.
-Missing, stale or unknown evidence stays unavailable—not zero or a silent substitute.
+The midpoint is the average of the best bid and ask. F10 measures its change
+in basis points. A later fault report can exclude a score while preserving
+the original decision. Separate source and consumer journals let replay check
+what arrived against what the consumer used.
+[Inspect the timing rules](docs/FLOW_QUALIFICATION.md#receipt-health-and-reproducible-boundary-cases)
+or [record and recover a synthetic attempt](docs/FLOW_QUALIFICATION.md#persist-and-recover-a-synthetic-attempt).
 
-**Hyperliquid display depth.** Eligible live default-perpetual analytical books use
-compact `l2` reconstruction, bounded to 20 levels per side—not full depth,
-sequence-verified continuity or exact event flow. Repeated qualifying protocol
-faults can select a fresh slow20 WebSocket replacement source within the same
-authority and limits; no REST baseline is used. Inspect **System → Channels →
-Selected primary · book → Native book feed** for the actual source and its limits.
-Spot, authored feeds and ordinary adapter/capture/replay contracts are unchanged.
-[Compact scope, recovery and evidence](docs/live-display/compact-l2.md).
+### Which observations can answer each question?
 
-### Public crypto coverage
+| Report | Research question | Required comparison |
+| --- | --- | --- |
+| **M01** | Does trade information add to quotes? | Compare lagged midpoint return and spread (M0) with the same inputs plus normalized signed flow, log-transformed trade count and volume (M1). |
+| **H** | Does a burst label add information? | Compare M1 with M1 plus the current burst sign (M2). |
+| **K** | Does recency matter? | Compare current and recorded 60-second-old burst signs on the same ordinary-flow baseline. |
 
-**Observed in private display, not a live availability guarantee.** One bounded
-session showed **13 simultaneously current quotes over six sockets**: BTC, ETH
-and SOL USD spot on Coinbase Advanced, Kraken and Gemini, plus BTC, ETH, SOL and
-HYPE default perpetuals on Hyperliquid. All four perpetuals had derivative
-context. HYPE was the selected market; individual trades were current while
-its native book was stale. No Coinbase US perpetual passed discovery in that
-session. These are operational counters, not permission to publish the feeds.
+Check which rows survive from **inputs** to **ready** to **scored** for each
+question. The `comparison_supported` flag combines the H and K checks. M01 has
+its own paired population. M01 adds three predictors together, so it cannot
+isolate the contribution of trade direction. The tools check availability and
+variation. They fit no forecast and establish no trading edge.
 
-An earlier [three-venue session](docs/live-display/README.md#observed-scope-and-limits)
-showed nine current quotes over five sockets and Hyperliquid BTC book and tape.
-Book age sometimes exceeded five seconds before recovering on the same
-connection. Neither session establishes uninterrupted depth, complete execution
-history, analytical readiness on every venue, latency guarantees or legal clearance.
-
-**Qualified on synthetic feeds:** four display families—Coinbase Advanced spot,
-Kraken spot-v2, Binance.US spot-v3 and Hyperliquid native spot/default perpetuals.
-The authored catalog has 51 active instruments and 12 starter watches, not the
-entire native universe. Synthetic listings do not establish current listings or
-live access.
-
-**Hyperliquid native products and context.** Spot symbols such as `@107` HYPE/USDC
-remain distinct from HYPE perpetual; wrapped spot assets do not become their
-underlyings. Ordinary default perpetuals are USDT-denominated with independently
-resolved settlement collateral; **HYPE/PURR are USDC-denominated exceptions**.
-No stablecoin FX equivalence follows. Where supplied, **mark**, **oracle**, **OI in
-base units**, **funding with a one-hour payment interval**, and **24h native
-quote-denominated notional** (`dayNtlVlm`) are separate context, not ticker last,
-executable prices or base volume. An absent index is not replaced by oracle;
-no funding countdown is invented. Context, BBO, book and individual prints age
-independently. [Native contracts and limits](docs/ADAPTER_HYPERLIQUID.md).
-
-**Additional opt-ins and limits:**
-
-- **Gemini US spot** (`ws-v1`): explicit venue authorization and bounded candidate
-  verification; broader candidates require one-symbol verification. Quote BBO,
-  selected one-second top-20 replacement depth and individual trades are separate
-  lanes—not full depth, event-complete flow or derivatives. No invented ticker
-  last or funding/OI context. Ordinary discovery and authored defaults are unchanged.
-  [Personal-use conditions and launch](docs/live-display/README.md#gemini-us-spot-personal-display).
-- **Coinbase CDE price-only watches** (`--coinbase-us-perps` plus Coinbase
-  authorization): only verified **BIP / ETP / SLP / XPP** non-expiring roots, not
-  every CDE future or INTX. Exact native IDs are retained. Genuine ticker bid/ask,
-  mid/spread and supplied last only: unresolved wire quantity units mean no sizes,
-  volume, tape, analytical book, context, candles or primary selection. Match-triggered
-  ticker delivery does not establish continuously complete BBO.
-- **PerpFinder** (`--perpfinder`) is a separate manual aggregated funding-reference
-  supplier for a selected verified Hyperliquid default perpetual, not another native
-  venue or automatic refresh. Its 30-second request cooldown is not freshness.
-  Supplied rate/interval, source age, update time and quality remain separate from
-  native context; it cannot qualify a book, tape or funding payment.
-
-[Conditional CDE and PerpFinder launch, rights and limits](docs/live-display/README.md#integrated-opt-in-launch-hype-primary-cde-prices-and-funding-reference).
-Enabling an option does not establish feed availability, trading eligibility or publication rights.
-
-<details>
-<summary>Ten core adapters and their native product limits (display-only opt-ins above)</summary>
-
-| Adapter | Implemented native families and important limits |
-| --- | --- |
-| Binance global | Spot `spot-v3`; USDT USDⓈ-M perpetuals `usdm-v1`. Perpetual tape uses aggregate trades; bounded perpetual books are not spot diff reconstruction. |
-| Binance.US | Spot `spot-v3`; bounded partial books. Separate venue, not a fallback identity for Binance global. |
-| Bybit | `v5-spot` and USDT linear crypto perpetuals `v5-linear`; not inverse, dated or TradFi perpetual products. |
-| OKX | `v5-spot` and supported linear crypto perpetual swaps `v5-swap`; five-level replacement books. |
-| Bitget | `v2-spot` and USDT crypto perpetuals `v2-usdt-futures`; five-level replacement books. |
-| Coinbase | Core Advanced Trade spot `advanced-trade`; not the Coinbase Exchange API or analytical derivatives. Separate conditional `advanced-cde` quote-only watches are described above. |
-| Kraken | Spot WebSocket v2 `spot-v2`; subscribed-depth books, not futures. |
-| KuCoin | Classic spot `classic-spot`; bounded REST books/trades, no implemented WebSocket or continuous tape. |
-| Hyperliquid | `info` native spot and default perpetuals; ordinary books use slow20 replacements. Eligible live display default-perpetual books use bounded compact `l2`, with guarded slow20 WebSocket fallback; neither proves full continuity or exact event flow. Builder-perpetual channels unsupported where denomination is unresolved. Wrapped spot assets retain native identity. |
-| Deribit | `jsonrpc-v2` BTC/ETH inverse perpetuals only; USD quote, native BTC/ETH settlement. No options or dated futures. |
-
-[Asian adapters](docs/ADAPTERS_ASIAN.md) · [USD adapters](docs/ADAPTERS_USD.md) · [Hyperliquid](docs/ADAPTER_HYPERLIQUID.md)
-
-</details>
-
-**[Personal live display](docs/live-display/README.md#human-public-use-only-with-independent-permission)**
-is opt-in, local and read-only. Check the [current venue decisions](docs/live-display/venues.md)
-and [provider terms and regional access](docs/live-display/admission.md)
-for each venue; historical findings are not permanent approval. Public endpoints do
-not grant data-use rights. Keep live data and derived
-charts private. This mode does not authorize recording, redistribution or research capture.
-Sessions default to one hour and can run up to eight hours within rolling traffic limits.
+For an existing native BTC recording, the separate
+[depth qualification audit](docs/REPLAY.md#offline-native-depth-qualification)
+checks two-sided coverage and matched variance windows.
+[Flow qualification guide](docs/FLOW_QUALIFICATION.md) ·
+[Research protocols](docs/STRATEGY_RESEARCH.md)
 
 ## Run the terminal
+
+### Installed launcher
 
 **On macOS, [install `tapephase` and `lob`](docs/QUICKSTART.md#tapephase-and-lob-on-macos)**
 after the locked setup below. Use either command from any directory. No activation,
@@ -276,12 +167,12 @@ checkout and browser profile. Try `tapephase replay` for the offline study.
 | `tapephase status` | Readiness, time left, socket count and independent quote, book and trade health. |
 | `tapephase watch perps` | Explicitly replace the one connected live tab's quote watches with a configured list. |
 | `tapephase replay` | The offline Reservoir study pictured above, without contacting providers. |
-| `tapephase restart` | Gracefully restart a running display, not its acquisition allowance. |
+| `tapephase restart` | Restart a running display within its existing acquisition allowance. |
 | `tapephase stop` | Close the managed displays and release subscriptions. |
 | `tapephase --help` | Commands, browser options and configuration path. |
 
 No live authority ships with the repository. Configure only venues you are
-permitted to view privately. Tapephase reuses a running service; it never renews an
+permitted to view privately. Tapephase reuses a running service. It never renews an
 expired session. After expiry, review access before explicitly using `tapephase new`.
 Provider refusals and rolling limits remain in force.
 
@@ -289,8 +180,8 @@ Provider refusals and rolling limits remain in force.
 
 From a fresh checkout's root, with **uv 0.8.4** and **Node 22.22.0 / npm 10.9.4**
 installed, run this POSIX shell block on macOS, Linux or WSL. It installs locked
-dependencies and builds the frontend. Installation needs network access; the authored
-terminal does not connect to providers. No exchange account, keys, wallet or database is needed.
+dependencies and builds the frontend. Installation needs network access. The
+authored terminal runs offline. No exchange account, keys, wallet or database is needed.
 
 ```sh
 uv python install 3.13.5 &&
@@ -308,12 +199,14 @@ and press **Play** to advance the initially paused study.
 
 **http://127.0.0.1:8026/** without the study query opens the **authored synthetic**
 terminal instead. Both are offline, with non-loopback networking denied.
-Python serves the frontend; Ctrl-C stops it.
+Python serves the frontend. Press **Ctrl-C** to stop it.
 See [historical source and method](docs/live-display/reservoir.md),
 [development setup](docs/DEVELOPMENT.md) and [display controls](docs/live-display/README.md).
 
-**Optional macOS startup preparation.** After the locked Python 3.13 sync above,
-run once from the checkout root, before a later launch:
+<details>
+<summary>Optional macOS startup preparation</summary>
+
+After the locked Python 3.13 sync above, run once from the checkout root before a later launch.
 
 ```sh
 (
@@ -323,17 +216,25 @@ run once from the checkout root, before a later launch:
 )
 ```
 
-Use only trusted source and dependencies. This prepares bytecode; it does not
-start services, configure autostart or become a launch/CI gate. Checked hashes
-detect source changes, not whether code is trustworthy. See the
+Use only trusted source and dependencies. This optional step prepares bytecode
+without starting services or configuring autostart. Checked hashes detect
+source changes. They cannot establish whether code is trustworthy. See the
 [measured startup scope](docs/CORE_PERFORMANCE.md#optional-checked-hash-startup-preparation).
 
-**Display-only** is volatile and read-only: quotes, book/tape, studies, registered replay
-and stateless hypothetical costs/proposal-risk calculations via API. Recording, raw export,
-Paper, journal and research execution stay unavailable, including in demo/replay.
+</details>
+
+### Display and operator modes
+
+**Display-only** provides a read-only view of quotes, books, trades, studies and
+registered replay. Its API supports stateless hypothetical cost and proposal-risk
+calculations. Recording, raw export, paper accounting, the journal and research
+execution remain unavailable in this mode, including during demo and replay.
+
+<details>
+<summary>Launch the synthetic demo with paper accounting and local research</summary>
 
 **Ordinary operator** mode adds managed recording/replay, paper accounting, journal
-and offline research. After the same installation/build, launch its synthetic demo:
+and offline research. After the setup above, run the synthetic demo from the repository root.
 
 ```sh
 umask 077
@@ -343,74 +244,286 @@ env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \
   --host 127.0.0.1 --port 8000 --state-dir "$STATE"
 ```
 
-Open **http://127.0.0.1:8000/** and press **Play**; the synthetic demo starts paused.
+The demo starts paused. Open **http://127.0.0.1:8000/** and press **Play**.
 Use a durable private state directory instead of temporary storage for work you want to keep.
-Neither command authorizes public
-acquisition: use the linked personal-display procedure only if independently permitted,
-not ordinary `serve --network` or a probe.
+Neither launch grants permission to collect public data. For authorized viewing,
+follow the [personal display procedure](docs/live-display/README.md#human-public-use-only-with-independent-permission).
+Keep ordinary `serve --network` and probes out of that workflow.
+
+</details>
 
 ## Charts, recording and replay
 
-Price/volume uses **TradingView Lightweight Charts 5.3.0** alongside native footprint/liquidity
-rendering. Venue OHLCV uses exchange time; session candles use admitted trades and projected
-receive time. Histories are not stitched together; demo/replay cannot fetch today's candles
-to repair gaps. Sampled resting liquidity is not continuous depth; disappearing size does
-not identify fills, cancellations or intent. Unknown trade attribution stays unknown.
+The bundled Reservoir study covers **BTC, ETH, SOL, HYPE, AAVE and PENDLE**
+Hyperliquid default perpetuals. All six settle in USDC. HYPE is quoted in USDC
+and the other five in USDT. The playhead spans **04:06:00–04:10:30 UTC on
+17 November 2026** and starts paused at 04:09:31.
 
-Ordinary recording is explicit and scoped; switching the displayed market does not
-change capture scope. Verified recordings support **deterministic causal replay** with
-original identity, metadata, clocks and gaps. Reconnect cannot restore missing history.
-Offline replay and local research catalogs need no provider acquisition; an absent
-catalog is unavailable, never sample market evidence.
-See [charts](docs/VISUALIZATION.md), [recording](docs/RECORDING.md),
-[replay](docs/REPLAY.md) and [market intelligence](docs/market-intelligence-pr8/README.md).
+**Jump to interval** pauses at the last included instant of a closed historical
+bucket. **Market overview** lets you switch markets and repeat the investigation.
+The native **Resting → Flow Lab** path freezes the last painted chart while the
+underlying source continues. Close and reopen for a new snapshot. Bookmarks
+are local to the investigation.
+
+<details>
+<summary>How Flow Lab handles tied prints, cutoffs and CVD resets</summary>
+
+**Latest timestamp group** shows count, side volumes and VWAP for fills sharing
+a timestamp. Stepping admits the whole group together. The sampled book keeps
+its source time between replacements. The extract cannot reveal internal fill
+order or the intervening book, receipt times, accounts, mark or funding history.
+
+Native Flow Lab has no clock seek. Both paths label their source, clock and
+partial intervals. Initial selection prefers the highest-volume qualifying
+burst, with closed or populated intervals as fallbacks. Ranking is retrospective.
+Changing interval width preserves a manual selection’s latest included instant.
+Its CVD run and classification can change.
+
+Volume multiples require five consecutive closed intervals in one segment,
+each with positive volume and known sides. Both next-VWAP comparisons require
+the selected interval and its immediate successor to qualify and close.
+Neither comparison enters candidate selection. The exclusive cutoff is the
+playhead plus 1 ms in Reservoir and the earlier of current time and requested
+end in native replay. Native receipt and replay admission times alone cannot
+establish when an observation reached the screen.
+
+**Empty flow, unknown side and zero delta have different meanings.** An empty
+interval lacks an observation. Prints with only unknown sides have volume
+but no signed delta. Balanced known buys and sells can produce zero delta.
+
+The overview’s **observed signed total** starts at the beginning of the extract.
+Flow Lab’s **CVD since** names the start of the eligible run and its reset cause.
+At ETH **04:09:49.999 UTC**, five-second CVD is **+0.7276 ETH** since 04:09:40
+because the prior bin is empty. Ten-second CVD and the observed signed total
+are both **−286.6875 ETH**. Changing the bin width changes where the sum starts.
+
+</details>
+
+<details>
+<summary>Depth coverage, imbalance and displayed rebounds</summary>
+
+| Measure | What it covers |
+| --- | --- |
+| **Grid imbalance** | Displayed native depth cells, each a `[low, high)` price range that can span multiple ticks. |
+| **Top-20 imbalance** | The levels in a Reservoir book sample. |
+| **±1 bp imbalance** | Pre-grid sizes inside an inclusive midpoint band. Both outer edges need independent coverage. Missing coverage or a zero denominator makes this unavailable. |
+| **Common adaptive display OBI** | A symmetric band limited by the shortest covered side across all eligible, same-quote markets with verified base units. This band can change between observations. |
+
+A same-side rebound within a price bin cannot prove replenishment.
+Reservoir only compares matching prices across sparse minute samples. Native
+**Book receipt age** and **Sample lag** distinguish receipt from sampling.
+Reservoir supplies the sample time alone. Missing depth stays unknown.
+
+Tapephase preserves source prices, sizes and exact totals. VWAP is approximate.
+Responses display four decimal places in bp and a signed `<0.0001` for smaller
+nonzero values. Multiples display two decimals. Classification uses unrounded
+values. A stalled response or fading flow alone cannot prove absorption.
+
+[Exact rules and limits](docs/live-display/reservoir.md#flow-lab-definitions).
+
+</details>
+
+Ordinary recording is explicit and scoped. Switching the displayed market
+leaves capture scope unchanged. Verified recordings support **deterministic
+causal replay** with original identity, metadata, clocks and gaps. Reconnecting
+cannot restore missing history. Offline replay and local research catalogs work
+without provider access. An absent catalog stays unavailable.
+
+Charts use **TradingView Lightweight Charts 5.3.0** alongside native footprint
+and liquidity rendering. Venue candles follow exchange time. Session candles
+use admitted trades and projected receive time. The two histories stay separate.
+A drop in displayed size alone cannot distinguish a fill from a cancellation.
+
+[Charts](docs/VISUALIZATION.md) · [Recording](docs/RECORDING.md) ·
+[Replay](docs/REPLAY.md) · [Market intelligence](docs/market-intelligence-pr8/README.md)
+
+## Markets and live display
+
+**[Personal live display](docs/live-display/README.md#human-public-use-only-with-independent-permission)**
+is opt-in, local and read-only. Check the [current venue decisions](docs/live-display/venues.md)
+and [provider terms and regional access](docs/live-display/admission.md)
+for each venue before use. Public endpoints alone do not grant data-use
+rights. Keep live data and derived charts private. This mode does not authorize recording, redistribution or research capture.
+Sessions default to one hour and can run up to eight hours within rolling traffic limits.
+
+**Open** selects a primary market. **Monitor** adds a quote watch. Analytical
+books, individual trades and derivative context have separate subscriptions
+and independent freshness checks. A current quote can coexist with a stale
+book. Missing prices, sizes or trades stay unavailable.
+
+<details>
+<summary>Selections, saved lists, context pins and clock limits</summary>
+
+**Perp lens pins need comparable clocks.** Compare observations within the
+same scope and monitor clock, with increasing monotonic receipt times. Wall
+time cannot fill missing clock evidence. Funding retains its supplied rate,
+payment terms and interval. A missing interval stays unknown. In ordinary
+replay, **Event Docket** flags a continuity warning for a native rejection on
+both the selected event and its pin. Staging a seek still requires **Seek**.
+
+[Context and pin limits](docs/live-display/reservoir.md#separate-native-context-and-replay-pins).
+
+**Save list / Restore list / Forget list** store only a version and exact
+favorite and monitor IDs in the browser. Restoring checks the entire list
+against current metadata. It never opens subscriptions or substitutes products.
+**Refresh listings → Refresh and reconnect** refreshes one venue after the
+other live owners close. Success retains the eligible primary and resets to
+starter watches. Failure leaves the session disconnected. Neither operation
+extends the deadline or changes acquisition rights.
+
+[Selection, saved lists and refresh](docs/live-display/README.md#select-monitor-and-inspect).
+
+**Check the units before comparing prices.** Tapephase uses native decimal
+strings, backend Decimal calculations and pinned contract specifications.
+A shared ticker can hide differences in economic exposure. USD, USDT and
+USDC, spot and perpetual products, and wrapped assets remain distinct.
+Indicative comparisons supply no FX conversion, consolidated liquidity or
+executable spread.
+
+</details>
+
+### Public crypto coverage
+
+**Hyperliquid display depth.** Eligible live default-perpetual books use
+compact `l2` reconstruction capped at 20 levels per side. This cannot establish
+sequence continuity or exact event flow. Repeated qualifying protocol faults
+can trigger a fresh slow20 WebSocket feed within the same limits. Recovery
+uses no REST baseline. Inspect **System → Channels → Selected primary · book
+→ Native book feed** to identify the source. This path applies only to live
+display and leaves spot, authored feeds, recording and replay unchanged.
+
+[Compact scope, recovery and evidence](docs/live-display/compact-l2.md).
+
+**Synthetic coverage** includes Coinbase Advanced spot, Kraken spot-v2,
+Binance.US spot-v3 and Hyperliquid native spot and default perpetuals.
+The authored catalog contains 51 active instruments and 12 starter watches.
+Check current listings and live access independently.
+
+**Hyperliquid product identity.** Spot `@107` HYPE/USDC, HYPE perpetual and
+wrapped assets retain their native identities. Ordinary default perpetuals
+are USDT-denominated with independently resolved collateral. **HYPE and PURR
+are USDC-denominated exceptions**. Tapephase assumes no stablecoin parity.
+
+Where supplied, mark, oracle, open interest in base units, hourly funding and
+24-hour quote notional (`dayNtlVlm`) each have distinct meanings. A missing
+index or funding countdown stays unavailable. Context, best bid and offer,
+depth and individual trades age independently.
+
+[Native contracts and limits](docs/ADAPTER_HYPERLIQUID.md).
+
+<details>
+<summary>What the bounded display sessions actually observed</summary>
+
+One private session showed **13 simultaneously current quotes over six
+sockets**. It covered BTC, ETH and SOL USD spot on Coinbase Advanced, Kraken
+and Gemini, plus BTC, ETH, SOL and HYPE default perpetuals on Hyperliquid.
+All four perpetuals had derivative context. The selected HYPE market had
+current trades and a stale book. No Coinbase US perpetual passed discovery
+in that session. These counters confer no publication rights.
+
+An earlier [three-venue session](docs/live-display/README.md#observed-scope-and-limits)
+showed nine current quotes over five sockets and Hyperliquid BTC book and tape.
+Book age sometimes exceeded five seconds before recovering on the same
+connection. Neither session establishes uninterrupted depth, complete execution
+history, analytical readiness on every venue, latency guarantees or legal clearance.
+
+</details>
+
+<details>
+<summary>Optional Gemini, Coinbase CDE and PerpFinder coverage</summary>
+
+- **Gemini US spot** (`ws-v1`) requires explicit authorization and bounded
+  candidate checks. Broader candidates require one-symbol verification. Best
+  quotes, selected one-second top-20 replacement depth and individual trades
+  arrive separately. Coverage excludes derivatives and continuous full depth.
+  [Personal-use conditions and launch](docs/live-display/README.md#gemini-us-spot-personal-display).
+- **Coinbase CDE** (`--coinbase-us-perps` plus Coinbase authorization) supports
+  price-only watches for verified **BIP / ETP / SLP / XPP** non-expiring roots.
+  Exact IDs, bid, ask, mid, spread and supplied last are available. Unresolved
+  quantity units exclude sizes and volume. The watch supplies no tape, analytical
+  book, context, candles or primary selection. Match-triggered delivery can
+  miss quote changes.
+- **PerpFinder** (`--perpfinder`) supplies an aggregated funding reference on
+  manual request for a verified Hyperliquid default perpetual. Its 30-second
+  cooldown says nothing about freshness. Rate, interval, source age, update
+  time and quality stay separate from native context. The reference cannot
+  qualify a book, tape or funding payment.
+
+[Conditional CDE and PerpFinder launch, rights and limits](docs/live-display/README.md#integrated-opt-in-launch-hype-primary-cde-prices-and-funding-reference).
+Enabling an option does not establish feed availability, trading eligibility or publication rights.
+
+</details>
+
+<details>
+<summary>Ten core adapters and their native product limits (display-only opt-ins above)</summary>
+
+| Adapter | Implemented native families and important limits |
+| --- | --- |
+| Binance global | Spot `spot-v3` and USDT USDⓈ-M perpetuals `usdm-v1`. Perpetuals use aggregate trades and bounded books. Only spot uses spot diff reconstruction. |
+| Binance.US | Spot `spot-v3` with bounded partial books. Separate venue identity. |
+| Bybit | `v5-spot` and USDT linear crypto perpetuals `v5-linear`. Excludes inverse, dated and TradFi perpetual products. |
+| OKX | `v5-spot` and supported linear crypto perpetual swaps `v5-swap` with five-level replacement books. |
+| Bitget | `v2-spot` and USDT crypto perpetuals `v2-usdt-futures` with five-level replacement books. |
+| Coinbase | Advanced Trade spot `advanced-trade`. The separate `advanced-cde` watches above support quotes only. |
+| Kraken | Spot WebSocket v2 `spot-v2` with subscribed-depth books. |
+| KuCoin | Classic spot `classic-spot` with bounded REST books and trades. No WebSocket or continuous tape. |
+| Hyperliquid | `info` native spot and default perpetuals. Ordinary books use slow20 replacements. Compact `l2` is restricted to eligible live display books. Builder perpetuals with unresolved denomination are unsupported. |
+| Deribit | `jsonrpc-v2` BTC/ETH inverse perpetuals only. USD quote and native BTC/ETH settlement. |
+
+[Asian adapters](docs/ADAPTERS_ASIAN.md) · [USD adapters](docs/ADAPTERS_USD.md) · [Hyperliquid](docs/ADAPTER_HYPERLIQUID.md)
+
+</details>
 
 ## Exact local workflows and limits
 
-Ordinary spot IOC and isolated perpetual paper accounting require verified pinned metadata
-and explicit inventory/collateral, fee, latency and risk assumptions. Passive queue fills
-and market impact are not modeled; gaps freeze affected accounting. Offline chronological,
-purged/embargoed research retains outcomes and stress assumptions—not a portfolio backtest
-or autonomous strategy runner. No private exchange execution, signing or withdrawals.
-See [costs](docs/COSTS.md), [paper controls](docs/TERMINAL.md#paper-workflow-spot-and-isolated-perpetuals)
-and [research boundaries](docs/STRATEGY_RESEARCH.md). Research software, not trading advice.
+Spot immediate-or-cancel orders and isolated perpetual paper accounting require
+verified instrument metadata and explicit assumptions about inventory, collateral,
+fees, latency and risk. Gaps freeze the affected accounting. Passive queue fills
+and market impact are outside the simulation.
+
+Offline research uses chronological splits, purging and embargoes to separate
+observations. The research runner evaluates independent scenarios. It has no
+shared portfolio inventory or autonomous order routing. Tapephase provides no
+private exchange execution, signing or withdrawals.
+
+[Costs](docs/COSTS.md) · [Paper controls](docs/TERMINAL.md#paper-workflow-spot-and-isolated-perpetuals) ·
+[Research boundaries](docs/STRATEGY_RESEARCH.md). Tapephase is research software and provides no trading advice.
 
 ## Repository and evidence
 
-React/TypeScript in `frontend/` presents the desk; Python in `src/workstation/` owns exact
-analytics, adapters, recording/replay and simulations. Each browser document owns its
-session and replay cursor; feeds may be shared, selections are not. `src/market_intelligence/`
-reads local catalogs with no default acquisition. The [legacy Streamlit client](docs/LEGACY.md)
-uses the same native API.
+| Area | Implementation | Where to start |
+| --- | --- | --- |
+| Terminal | [React and TypeScript](frontend/) | [Display guide](docs/live-display/README.md) · [Terminal controls](docs/TERMINAL.md) · [Auction desk](docs/trader-first-terminal/README.md) · [Chart desk](docs/analytical-workstation-pr91/README.md) |
+| Market data and replay | [Python workstation](src/workstation/) | [System contracts](docs/CONTRACTS.md) · [API](docs/API.md) · [Analytics](docs/ANALYTICS.md) · [Legacy client](docs/LEGACY.md) |
+| Research | [F10 engine](src/workstation/f10/) · [CLI](tools/qualify_flow.py) · [Local catalogs](src/market_intelligence/) | [Offline flow qualification](docs/FLOW_QUALIFICATION.md) · [Timing tests](tests/test_workstation_f10_oracle.py) · [Journal tests](tests/test_workstation_f10_ledger.py) |
+| Verification | [Offline checks](tools/check.sh) · [CI workflow](.github/workflows/offline.yml) | [Development setup](docs/DEVELOPMENT.md) · [Stability review](docs/STABILITY_REVIEW.md) · [Readiness and limits](docs/READINESS.md) |
 
-The [offline flow qualification guide](docs/FLOW_QUALIFICATION.md) covers synthetic
-F10 support, persisted replay and host-workload limits. The
-[offline display check](docs/CORE_PERFORMANCE.md#authored-quote-context)
-measures the built terminal against authored inputs. It does not need a live
-feed or a local recording. The separate
-[core reducer comparison](docs/CORE_PERFORMANCE.md#fixed-tick-and-lot-validation)
-measures fixed-increment reuse and one-distinct-price tuple updates on synthetic
-books, not UI performance.
+Each browser document owns its session and replay cursor. Feeds may be shared
+while selections remain independent. Local catalogs use no default acquisition.
 
-[API](docs/API.md) · [Analytics](docs/ANALYTICS.md) · [Terminal controls](docs/TERMINAL.md) · [Auction desk guide](docs/trader-first-terminal/README.md) · [Chart desk guide](docs/analytical-workstation-pr91/README.md) ·
-[Stability review](docs/STABILITY_REVIEW.md) · [Readiness and limits](docs/READINESS.md)
+### Engineering benchmarks
 
-The [retained trade benchmark](docs/CORE_PERFORMANCE.md#retained-trade-processing)
-separates appending prints from retiring history and rebuilding studies.
-Newer [catalog and exact retained-tick measurements](docs/CORE_PERFORMANCE.md#local-startup-and-exact-frontend-work)
-separate local search work, study reconstruction and optional startup preparation.
-They are bounded offline comparisons, not per-key screen, production-capacity or
-live-delivery guarantees.
+| Question | Measurement |
+| --- | --- |
+| What affects local startup and search? | [Catalog and retained-tick work](docs/CORE_PERFORMANCE.md#local-startup-and-exact-frontend-work) |
+| What does the built frontend do on authored inputs? | [Offline display check](docs/CORE_PERFORMANCE.md#authored-quote-context) |
+| How much work does a book update require? | [Fixed increments and one-price updates](docs/CORE_PERFORMANCE.md#fixed-tick-and-lot-validation) |
+| How does history size affect the tape? | [Append, retire and rebuild trade studies](docs/CORE_PERFORMANCE.md#retained-trade-processing) |
+
+Each benchmark describes a bounded workload. A synthetic producer can wait for
+the consumer to catch up. A live feed can keep sending data.
+[Host workload limits](docs/FLOW_QUALIFICATION.md#host-workload-pressure-is-not-pull)
+explain why offline throughput cannot establish live capacity.
 
 ### Credits and licenses
 
 The order-flow frontend adapts **zadescoxp and contributors' [order-flow-screener](https://github.com/zadescoxp/order-flow-screener)**
 [v2.1.0](https://github.com/zadescoxp/order-flow-screener/tree/2b451b5e3d9c3220b06fa6497b13996b3841b583)
 under [Apache-2.0](frontend/public/licenses/order-flow-screener-Apache-2.0.txt).
-[TradingView](https://www.tradingview.com/) supplies [Lightweight Charts](https://github.com/tradingview/lightweight-charts/tree/v5.3.0),
-not market data: retain its [license](frontend/public/licenses/lightweight-charts-Apache-2.0.txt),
+[TradingView](https://www.tradingview.com/) supplies [Lightweight Charts](https://github.com/tradingview/lightweight-charts/tree/v5.3.0).
+Market data comes from separate sources. Retain the chart library’s [license](frontend/public/licenses/lightweight-charts-Apache-2.0.txt),
 [NOTICE](frontend/public/licenses/lightweight-charts-NOTICE.txt) and visible attribution.
 [Design references](docs/live-display/research.md) distinguish reviewed Depth v0.5.1,
 order-flow-screener v2.8.0, Flowsurface and NautilusTrader from adapted code, with source
 licenses and conceptual boundaries. No external screenshots or recordings are reused.
-[Notices](frontend/public/THIRD_PARTY_NOTICES.txt) and [licenses](frontend/public/licenses/) cover components, not the whole repository. Independent project; no upstream endorsement.
+[Notices](frontend/public/THIRD_PARTY_NOTICES.txt) and [licenses](frontend/public/licenses/) cover individual components. Tapephase is independent and has no upstream endorsement.
