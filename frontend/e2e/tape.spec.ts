@@ -390,6 +390,38 @@ test('Tab from a held cell opens its actual band in both profile scopes', async 
   await finish();
 });
 
+test('a selected profile opens its own time cell, not the first trade in the band', async ({ display }) => {
+  const { lab, clock, tape, finish } = await historical(display.page, display.api);
+  await event(lab, b).click();
+  const footprint = lab.getByRole('region', { name: 'Executed footprint', exact: true });
+  await footprint.getByRole('combobox', { name: 'Footprint price grouping' }).selectOption('10');
+  const scope = footprint.getByRole('combobox', { name: 'Footprint profile scope' });
+  const profile = footprint.getByRole('button', { name: /profile; price \[64920, 64930\)/ });
+  const open = footprint.getByRole('button', { name: 'Open cell tape' });
+  // Earlier 04:07:50 trades in this band total 0.60776 BTC, not B's 2.85284.
+  await scope.selectOption('window');
+  await profile.click();
+  await expect(footprint.getByText('Window profile · [64920, 64930)', { exact: true })).toBeVisible();
+  await expect(open).toBeDisabled();
+  await scope.selectOption('selected');
+  await expect(open).toBeDisabled();
+  await expect(profile).toHaveAccessibleName(/Selected interval profile;.*total 2\.85284;.*22 observed prints/);
+  await profile.click();
+  const values = footprint.locator('.fp-inspector-values');
+  await expect(values).toContainText('Held cell · 04:08:40 · [64920, 64930)');
+  await expect(values).toContainText('Σ 2.85284');
+  await expect(values).toContainText('22 prints');
+  await scope.selectOption('window');
+  await expect(open).toBeDisabled();
+  await scope.selectOption('selected');
+  await profile.press('Enter');
+  await open.click();
+  await expect(event(lab, b)).toHaveAttribute('aria-pressed', 'true');
+  await expect(tape).toContainText('All in cell: 22 prints · 2.85284 BTC');
+  await expect(clock).toHaveValue(String(initial));
+  await finish();
+});
+
 test('automatic interval selection after rewind matches opening directly at the admitted prefix', async ({ display }) => {
   const { root, lab, clock, finish } = await historical(display.page, display.api);
   const previous = Date.UTC(2026, 10, 17, 4, 7, 50);

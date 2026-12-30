@@ -146,12 +146,19 @@ export function Footprint({ series, bins, selected, onSelect, pin = null, onTape
     const selectionEnd = select ? nextColumn.bin.end : selected?.end ?? null;
     const nextPin = select && selected?.start !== nextColumn.bin.start ? null : pin;
     const held = Boolean(onTape) && (select || focus);
-    const profileCell = profileScope === 'window' ? nextRow.profile : nextColumn.cells[rowNumber];
-    const anchor = profile
-      ? profileCell?.count ? grid.columns.find(column =>
-        column.bin.prints.some(print => containsPrice(nextRow, print.price)))?.bin.prints.find(print =>
-          containsPrice(nextRow, print.price)) ?? null : null
-      : nextColumn.bin.prints.find(print => containsPrice(nextRow, print.price)) ?? null;
+    // A selected profile belongs to one time cell even if the same band
+    // traded earlier. Only a window profile may anchor across columns.
+    let anchor: Print | null = null;
+    if (profile && profileScope === 'window') {
+      if (nextRow.profile.count) {
+        for (const item of grid.columns) {
+          anchor = item.bin.prints.find(print => containsPrice(nextRow, print.price)) ?? null;
+          if (anchor) break;
+        }
+      }
+    } else {
+      anchor = nextColumn.bin.prints.find(print => containsPrice(nextRow, print.price)) ?? null;
+    }
     setInspection(previous => {
       if (previous?.time === nextColumn.bin.start && previous.end === nextColumn.bin.end
         && containsPrice(nextRow, previous.price) && previous.selection === selection
@@ -244,7 +251,10 @@ export function Footprint({ series, bins, selected, onSelect, pin = null, onTape
       <span><i className="fp-sell-key" />Sell <i className="fp-buy-key" />Buy <i className="fp-unknown-key" />Unknown</span>
       <span className="fp-poc-key">POC <b>═</b> tied POC</span>
       <span title="Compact quantities are rounded; hover or focus for exact values. A dash means unavailable, not zero.">Base size · price {series.quote} · {series.basis === 'utc' ? 'UTC' : 'elapsed time'} · ≈ compact</span>
-      <label>Profile <select aria-label="Footprint profile scope" value={profileScope} onChange={event => setProfileScope(event.target.value as 'selected' | 'window')}>
+      <label>Profile <select aria-label="Footprint profile scope" value={profileScope} onChange={event => {
+        setProfileScope(event.target.value as 'selected' | 'window');
+        if (inspection?.profile) setInspection(null);
+      }}>
         <option value="selected">Selected interval</option><option value="window">Displayed window</option>
       </select></label>
     </div>
