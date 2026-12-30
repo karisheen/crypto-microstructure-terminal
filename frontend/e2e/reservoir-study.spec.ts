@@ -511,6 +511,15 @@ test('historical arrows retain seconds while execution steps preserve exact tied
   await expect(execution.locator('strong')).toHaveText('—');
   await expect(execution.locator('strong')).toHaveCSS('color', neutral);
   await expect(execution.locator('time')).toHaveCount(0);
+  const lastExecution = times.at(-1)!;
+  expect(lastExecution).toBeLessThan(last);
+  await setClock(lastExecution);
+  await expect(next).toBeEnabled();
+  await play.click();
+  await next.click();
+  await page.clock.runFor(1000);
+  await expectCursor(last);
+  await expect(next).toBeDisabled();
   await setClock(last - 1);
   await timeline.press('ArrowRight');
   await expectCursor(last);

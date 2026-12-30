@@ -4,9 +4,11 @@ import { compareDepth } from '../depth-ladder-model';
 import { DepthMap } from './DepthMap';
 import { Footprint } from './Footprint';
 import { Investigation } from './Investigation';
+import { Tape } from './Tape';
 import { Timeline } from './Timeline';
 import { analyze, timeLabel } from './model';
 import type { Bin, Series } from './model';
+import type { TapePin } from './tape-model';
 import './timeline.css';
 import './lab.css';
 import './depth-map.css';
@@ -15,14 +17,24 @@ const StableFootprint = memo(Footprint);
 const StableDepthMap = memo(DepthMap);
 const StableTimeline = memo(Timeline);
 const StableInvestigation = memo(Investigation);
+const StableTape = memo(Tape);
 
-// Freeze ordinary hidden playback updates, not evidence invalidation. Rewinds
-// refresh outcomes while mounted bookmark coordinates remain operator-owned.
-const RetainedPanel = memo(function RetainedPanel({ active, children }: { active: boolean; series: Series; children: ReactNode }) {
+type TapeBand = { low: string; high: string };
+type MainView = 'footprint' | 'depth' | 'tape';
+
+// Freeze ordinary hidden playback updates, not evidence invalidation. Rewinds,
+// width changes and explicit selections refresh hidden panels; passive Follow
+// does not advance the selection revision. Bookmarks remain operator-owned.
+// Deactivation must reach the child once, so hidden follow and focus stop.
+const RetainedPanel = memo(function RetainedPanel({ active, children }: { active: boolean; series: Series; seconds: number; selectionRevision: number; pin?: TapePin | null; children: ReactNode }) {
   const [mounted, setMounted] = useState(active);
   if (active && !mounted) setMounted(true);
   return active || mounted ? children : null;
 }, (previous, next) => !next.active
+  && previous.active === next.active
+  && previous.seconds === next.seconds
+  && previous.selectionRevision === next.selectionRevision
+  && previous.pin === next.pin
   && previous.series.key === next.series.key
   && previous.series.basis === next.series.basis
   && previous.series.start === next.series.start
@@ -47,9 +59,29 @@ function selectionPoint(bin: Bin | null, end: bigint): bigint | null {
   return bin === null ? null : (bin.end < end ? bin.end : end) - 1n;
 }
 
+function admittedPin(pin: TapePin | null, bins: readonly Bin[], start: bigint, end: bigint): TapePin | null {
+  if (pin === null || pin.t < start || pin.t >= end) return null;
+  const bin = bins.find(item => pin.t >= item.start && pin.t < item.end);
+  if (!bin) return null;
+  let ordinal = 0;
+  for (const print of bin.prints) {
+    if (print.t !== pin.t) continue;
+    if ((pin.ordinal === undefined || pin.ordinal === ordinal)
+      && (pin.price === undefined || compareDepth(pin.price, print.price) === 0)) return pin;
+    ordinal++;
+  }
+  return null;
+}
+
 export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigint) => void }) {
   const [seconds, setSeconds] = useState(10);
-  const [view, setView] = useState<'footprint' | 'depth'>('footprint');
+  const [view, setView] = useState<MainView>('footprint');
+  const [focusRequest, setFocusRequest] = useState(0);
+  const [selectionRevision, setSelectionRevision] = useState(0);
+  const [tape, setTape] = useState<{
+    key: string; basis: Series['basis']; start: bigint;
+    pin: TapePin | null; band: TapeBand | null; follow: boolean;
+  }>(() => ({ key: series.key, basis: series.basis, start: series.start, pin: null, band: null, follow: false }));
   const [layout, setLayout] = useState<'split' | 'stacked'>('split');
   const [showTimeline, setShowTimeline] = useState(true);
   const [showInvestigation, setShowInvestigation] = useState(true);
@@ -57,26 +89,108 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
     const result = analyze(series, seconds);
     return result.length > 120 ? result.slice(-120) : result;
   }, [series, seconds]);
+  const observedStart = series.observedStart !== undefined && series.observedStart > series.start ? series.observedStart : series.start;
+  const compatible = tape.key === series.key && tape.basis === series.basis && tape.start === series.start;
+  // Membership is resolved from admitted bins, never a cached group or row.
+  const pin = useMemo(() => compatible ? admittedPin(tape.pin, bins, observedStart, series.end) : null,
+    [compatible, tape.pin, bins, observedStart, series.end]);
+  const follow = compatible && tape.follow && view === 'tape' && onSeek !== undefined;
   const [selection, setSelection] = useState(() => ({
-    key: series.key, basis: series.basis, point: selectionPoint(initialBin(bins), series.end),
+    key: series.key, basis: series.basis, start: series.start, point: selectionPoint(initialBin(bins), series.end),
+    automaticCutoff: series.end as bigint | null,
   }));
-  // Resolve the same admitted nanosecond into each aligned half-open bucket.
-  // Do not replace it with the wider bucket's end: width roundtrips must not drift.
-  const selectedPoint = selection.point;
-  const retained = selection.key === series.key && selection.basis === series.basis
-    && selectedPoint !== null && selectedPoint >= series.start && selectedPoint < series.end
-    ? bins.find(bin => selectedPoint >= bin.start && selectedPoint < bin.end)
+  // Automatic ranking depends on the entire admitted prefix, not just the
+  // selected point. Only operator choices may survive an earlier cutoff.
+  // Keep the original cutoff on forward updates and width changes.
+  const selectionCompatible = selection.key === series.key && selection.basis === series.basis && selection.start === series.start;
+  const selectedPoint = pin?.t ?? selection.point;
+  const retained = selectionCompatible && (selection.automaticCutoff === null || series.end >= selection.automaticCutoff)
+    && selectedPoint !== null && selectedPoint >= observedStart && observedStart < series.end
+    ? bins.find(bin => selectedPoint >= bin.start && selectedPoint < bin.end && bin.start < series.end)
     : undefined;
-  const selected = retained ?? initialBin(bins);
-  const point = retained ? selection.point : selectionPoint(selected, series.end);
-  // Eviction, rewind and scope changes discard unadmitted intent immediately.
-  if (selection.key !== series.key || selection.basis !== series.basis || selection.point !== point) {
-    setSelection({ key: series.key, basis: series.basis, point });
+  const retainedPoint = retained && selectedPoint !== null && selectedPoint < series.end ? selectedPoint : null;
+  let followed: Bin | null = null;
+  if (follow) {
+    for (let index = bins.length - 1; index >= 0; index--) {
+      const candidate = bins[index];
+      if (candidate && candidate.prints.length) { followed = candidate; break; }
+    }
+  }
+  const selected = followed ?? retained ?? initialBin(bins);
+  const automaticCutoff = followed ? null
+    : !selectionCompatible || (!retained && selected !== null) ? series.end
+      : selection.automaticCutoff;
+  // Follow tracks the newest admitted timestamp group, not the last instant
+  // of its bucket. The latter would select a different group on regrouping.
+  const point = followed ? followed.finalTime ?? followed.prints[0]!.t
+    : retainedPoint ?? selectionPoint(selected, series.end);
+  const band = compatible && retainedPoint !== null && (tape.pin === null || pin !== null) ? tape.band : null;
+  // Discard lost intent during render, including while Tape is hidden. Playback
+  // cannot later resurrect a pin, price band or follow from an incompatible scope.
+  if (!compatible || tape.pin !== pin || tape.band !== band || tape.follow !== follow) {
+    setTape({ key: series.key, basis: series.basis, start: series.start, pin, band, follow });
+  }
+  if (!selectionCompatible || selection.point !== point || selection.automaticCutoff !== automaticCutoff) {
+    setSelection({ key: series.key, basis: series.basis, start: series.start, point, automaticCutoff });
   }
   const onSelect = useCallback((bin: Bin) => {
-    setSelection({ key: series.key, basis: series.basis, point: selectionPoint(bin, series.end) });
-  }, [series.key, series.basis, series.end]);
+    setSelectionRevision(revision => revision + 1);
+    const sameInterval = selected?.start === bin.start && selected.end === bin.end;
+    setTape(previous => ({ ...previous, follow: false, pin: sameInterval ? previous.pin : null, band: sameInterval ? previous.band : null }));
+    setSelection({
+      key: series.key, basis: series.basis, start: series.start,
+      point: sameInterval && pin !== null ? pin.t : selectionPoint(bin, series.end), automaticCutoff: null,
+    });
+  }, [selected, pin, series.key, series.basis, series.start, series.end]);
+  const onPin = useCallback((next: TapePin | null) => {
+    setSelectionRevision(revision => revision + 1);
+    const admitted = admittedPin(next, bins, observedStart, series.end);
+    setTape(previous => ({ ...previous, pin: admitted, follow: false }));
+    setSelection({ key: series.key, basis: series.basis, start: series.start, point: admitted?.t ?? point, automaticCutoff: null });
+  }, [bins, observedStart, point, series.key, series.basis, series.start, series.end]);
+  const onClearBand = useCallback(() => setTape(previous => previous.band === null ? previous : { ...previous, band: null }), []);
+  const onFollow = useCallback((active: boolean) => {
+    const enabled = active && view === 'tape' && onSeek !== undefined;
+    if (enabled) setSelection(previous => previous.automaticCutoff === null ? previous : { ...previous, automaticCutoff: null });
+    setTape(previous => ({ ...previous, follow: enabled, pin: enabled ? null : previous.pin, band: enabled ? null : previous.band }));
+  }, [view, onSeek]);
+  const seek = useCallback((ns: bigint) => {
+    setTape(previous => previous.follow ? { ...previous, follow: false } : previous);
+    onSeek?.(ns);
+  }, [onSeek]);
   const selectedIndex = selected === null ? -1 : bins.indexOf(selected);
+  const onStep = useCallback((direction: -1 | 1) => {
+    const bin = bins[selectedIndex + direction];
+    if (bin) {
+      onSelect(bin);
+      setFocusRequest(request => request + 1);
+    }
+  }, [bins, selectedIndex, onSelect]);
+  const openTape = useCallback(() => {
+    setView('tape');
+    setFocusRequest(request => request + 1);
+  }, []);
+  const onTape = useCallback((bin: Bin, nextBand: TapeBand) => {
+    setSelectionRevision(revision => revision + 1);
+    setSelection({ key: series.key, basis: series.basis, start: series.start, point: selectionPoint(bin, series.end), automaticCutoff: null });
+    setTape(previous => ({ ...previous, pin: null, band: nextBand, follow: false }));
+    openTape();
+  }, [series.key, series.basis, series.start, series.end, openTape]);
+
+  function changeView(next: MainView) {
+    if (next !== view) setTape(previous => previous.follow ? { ...previous, follow: false } : previous);
+    if (next === 'tape') openTape();
+    else setView(next);
+  }
+
+  function tapeShortcut(event: KeyboardEvent<HTMLElement>) {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.key.toLowerCase() !== 't') return;
+    const target = event.target;
+    if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openTape();
+  }
   const observed = useMemo(() => {
     let closed = 0;
     let prints = 0;
@@ -108,7 +222,6 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
 
   const plotProps = { series, bins, selected, onSelect };
   const first = bins[0];
-  const observedStart = series.observedStart !== undefined && series.observedStart > series.start ? series.observedStart : series.start;
   const observedRange = observedStart < series.end ? `${timeLabel(series, observedStart)}–${timeLabel(series, series.end)}` : 'unavailable';
   const requestedRange = `${timeLabel(series, series.start)}–${timeLabel(series, series.end)}`;
   const selectedEnd = selected && selected.end < series.end ? selected.end : series.end;
@@ -130,7 +243,7 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
     : 'Inspect Source & method warnings and interval evidence. Reopening captures a new snapshot, but does not repair missing evidence.';
 
   return (
-    <section className="flow-lab" aria-label="Flow Lab" data-layout={layout} data-investigation={showInvestigation} data-timeline={showTimeline}>
+    <section className="flow-lab" aria-label="Flow Lab" data-layout={layout} data-investigation={showInvestigation} data-timeline={showTimeline} onKeyDown={tapeShortcut}>
       <header className="flow-lab-header">
         <div className="flow-lab-identity">
           <h2>Flow Lab <span>{series.symbol}</span></h2>
@@ -157,14 +270,15 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
             <p>Fixed {seconds}-second intervals, aligned to clock zero; at most the latest 120 analytical bins are shown, not necessarily the whole opening window. All panels share one interval. Empty intervals remain visible. Depth map separately displays at most the latest 48 eligible, distinct depth samples from the source window; the header counts source-window depth samples, not only those displayed.</p>
             <p>Footprint groups observed prices into at most 96 displayed [low, high) rows, coarsening grouping when needed. Depth map draws at most 128 native or 96 historical supplied rows per side per sample and labels omissions; totals include all rows in the admitted sample, not only those drawn. These are display bounds, not full-market depth. Native depth rows are source display-price bins, not exchange ticks or exact order prices. Prices are in {series.quote}; quantities are base size.</p>
             <p>Grid imbalance describes the supplied native [low, high) price range and can change with that range; inspect bounds, missing cells and best quotes outside the grid. Top-20 imbalance describes only the supplied historical rows. ±1 bp imbalance instead uses exact native base sizes within inclusive midpoint ±1 bp endpoints before gridding, only with both outer edges covered. Missing evidence and zero total size do not produce a ratio. None is order-flow imbalance or executable liquidity.</p>
-            <p>Initial selection and fallback after retention loss prefer the highest-volume qualifying burst, then the highest-volume valid closed populated interval, then the highest-volume populated interval, then the latest interval. Both are retrospective, not advance alerts. Manual plot, list and keyboard choices anchor the last included instant of the interval, capped by the admitted cutoff. Changing width keeps that exact source point while retained, including width roundtrips; it never seeks. Rewind or scope loss discards future intent. Bookmarks use current admitted evidence, not saved future outcomes.</p>
+            <p>Initial selection and fallback after retention loss prefer the highest-volume qualifying burst, then the highest-volume valid closed populated interval, then the highest-volume populated interval, then the latest interval. Both are retrospective, not advance alerts. Rewinding before the prefix used for an automatic choice ranks the admitted intervals again, even if that choice's interval remains available. Manual interval choices, including reselecting the same interval, anchor the last included instant, capped by the admitted cutoff; a Tape pin instead anchors its exact group nanosecond. Changing width keeps that exact source point while retained, including width roundtrips; it never seeks. Rewind or scope loss discards future intent. If rewind clips an operator-selected point but leaves its interval available, selection stays in that interval at the newest admitted instant without retaining the lost pin or price band. Bookmarks use current admitted evidence, not saved future outcomes.</p>
+            <p>T opens and focuses Tape from the lab, except while editing a field. Left and Right move between intervals from Tape or the interval controls. Tape initially inspects the largest matching timestamp group without pinning it; selecting a group, price or constituent commits a pin without moving replay. A cell price band is a display filter, not an exact price. Filters never redefine all-interval totals. Follow tape tracks the newest admitted populated interval only while Tape is open; manual selections and view changes stop Follow.</p>
             <p>Partial means the whole time bucket has not been observed; it cannot be classified as a burst. Withheld means the evidence fails a measure's eligibility requirements, even if a bucket is closed. Closing a bucket does not repair ambiguous continuity. Unknown-side prints contribute to volume, profile and VWAP, not delta. CVD accumulates known-side delta only within a contiguous eligible run; inspect “CVD since” and its reset cause. Empty bins, unknown sides, continuity gaps and continuity-segment changes break the run; partial-window and display-limit starts also bound it. Changing width can change these breaks and even the sign. It is not total observed signed size since extract start. Missing or withheld values are unavailable, not zero.</p>
             <p>A burst requires at least 3 prints, at least 2× the mean size of the preceding 4 adjacent, nonempty, closed same-segment intervals, and at least 70% same-side size with no unknown side. Partial or ambiguous intervals are not classified.</p>
             <p>A stalled burst (absolute response ≤1 bp) is only an absorption candidate. Fading requires the immediately following closed interval to have nonzero same-side size ≤⅓ of the burst, with known sides. Neither identifies passive absorption, exhaustion or a future reversal.</p>
             <p>In-bin response compares first and last exact timestamp-group VWAPs; every tied print contributes by size without an invented ordering. Event VWAP → next VWAP uses all event prints as its benchmark. Final group → next VWAP instead uses the event’s final timestamp-group VWAP; Final group age measures that group to the exclusive cutoff, using admission-frontier time for native prints. The two next-interval comparisons require both adjacent intervals closed, positive volume, complete side attribution and the same unambiguous segment. Neither enters classification or ranking. A return from the event VWAP can precede the cutoff; these comparisons are not returns from an executable entry. Quotes, delay, depth and costs would be separate requirements.</p>
             <p>Responses display four decimals in bp, with signed &lt;0.0001 for nonzero values below that precision. Thresholds use unrounded evidence. Approximate VWAP displays and compact plot labels do not replace exact component inputs.</p>
             <p>These are observed executions and sampled depth, not complete market coverage or evidence of trader identity, intent, hidden orders, or future price. Subscription history and prints without base size are excluded. Missing depth is not zero liquidity.</p>
-            <p>{onSeek ? 'Jump to interval pauses Reservoir at a closed interval end; nothing after the current cursor is revealed.' : 'This is the last painted native snapshot, fixed at open. No new requests or clock-time seeks are made.'}</p>
+            <p>{onSeek ? 'Jump to interval pauses Reservoir at a closed interval end. Jump to group pins and seeks to that observed group using the existing replay clock. Freeze replay pauses at the displayed prefix and stops Follow; resume with the normal transport. Selection alone never seeks, and nothing beyond the admitted cutoff is revealed.' : 'This is the last painted native snapshot, fixed at open. Follow and replay jumps are unavailable; no new requests or clock-time seeks are made.'}</p>
           </div>
         </details>
         <div className="flow-lab-coverage">
@@ -180,8 +294,9 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
 
       <div className="flow-lab-controls">
         <div className="flow-lab-switch" role="group" aria-label="Main plot">
-          <button type="button" aria-pressed={view === 'footprint'} onClick={() => setView('footprint')}>Footprint</button>
-          <button type="button" aria-pressed={view === 'depth'} onClick={() => setView('depth')}>Depth map</button>
+          <button type="button" aria-pressed={view === 'footprint'} onClick={() => changeView('footprint')}>Footprint</button>
+          <button type="button" aria-label="Tape" aria-pressed={view === 'tape'} aria-keyshortcuts="T" title="T" onClick={() => changeView('tape')}>Tape <kbd aria-hidden="true">T</kbd></button>
+          <button type="button" aria-pressed={view === 'depth'} onClick={() => changeView('depth')}>Depth map</button>
         </div>
         <label>Interval <select aria-label="Flow interval" value={seconds} onChange={event => setSeconds(Number(event.target.value))}>
           <option value="5">5s</option><option value="10">10s</option><option value="15">15s</option><option value="30">30s</option>
@@ -209,24 +324,32 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
           </div>}
           <div className="flow-lab-main">
             <div className="flow-lab-plot" hidden={view !== 'footprint'}>
-              <RetainedPanel active={view === 'footprint'} series={series}>
-                {observed.prints > 0 ? <StableFootprint {...plotProps} /> : <div className="flow-lab-empty" role="region" aria-label="Executed footprint"><h3>No executions in this window</h3><p>The observed source contains no eligible prints in the displayed intervals. This is not evidence of zero market activity.</p>{series.books.length > 0 && <button type="button" onClick={() => setView('depth')}>View observed depth</button>}</div>}
+              <RetainedPanel active={view === 'footprint'} series={series} seconds={seconds} selectionRevision={selectionRevision}>
+                {observed.prints > 0 ? <StableFootprint {...plotProps} pin={pin} onTape={onTape} active={view === 'footprint'} /> : <div className="flow-lab-empty" role="region" aria-label="Executed footprint"><h3>No executions in this window</h3><p>The observed source contains no eligible prints in the displayed intervals. This is not evidence of zero market activity.</p>{series.books.length > 0 && <button type="button" onClick={() => changeView('depth')}>View observed depth</button>}</div>}
+              </RetainedPanel>
+            </div>
+            <div className="flow-lab-plot flow-lab-tape-plot" hidden={view !== 'tape'}>
+              <RetainedPanel active={view === 'tape'} series={series} seconds={seconds} selectionRevision={selectionRevision} pin={pin}>
+                <StableTape series={series} selected={selected} pin={pin} onPin={onPin}
+                  band={band} onClearBand={onClearBand} onSeek={onSeek ? seek : undefined}
+                  follow={follow} onFollow={onFollow} onStep={onStep}
+                  focusRequest={view === 'tape' ? focusRequest : 0} active={view === 'tape'} />
               </RetainedPanel>
             </div>
             <div className="flow-lab-plot" hidden={view !== 'depth'}>
-              <RetainedPanel active={view === 'depth'} series={series}>
-                {series.books.length > 0 ? <StableDepthMap {...plotProps} /> : <div className="flow-lab-empty" role="region" aria-label="Depth history"><h3>No observed depth</h3><p>No eligible depth observations are present in this source window. Executions cannot reconstruct missing liquidity.</p>{observed.prints > 0 && <button type="button" onClick={() => setView('footprint')}>View executions</button>}</div>}
+              <RetainedPanel active={view === 'depth'} series={series} seconds={seconds} selectionRevision={selectionRevision}>
+                {series.books.length > 0 ? <StableDepthMap {...plotProps} /> : <div className="flow-lab-empty" role="region" aria-label="Depth history"><h3>No observed depth</h3><p>No eligible depth observations are present in this source window. Executions cannot reconstruct missing liquidity.</p>{observed.prints > 0 && <button type="button" onClick={() => changeView('footprint')}>View executions</button>}</div>}
               </RetainedPanel>
             </div>
           </div>
           <div className="flow-lab-timeline" hidden={!showTimeline}>
-            <RetainedPanel active={showTimeline} series={series}>
+            <RetainedPanel active={showTimeline} series={series} seconds={seconds} selectionRevision={selectionRevision}>
               {bins.length > 0 ? <StableTimeline {...plotProps} /> : <div className="flow-lab-empty" role="region" aria-label="Flow timeline"><h3>No timeline yet</h3><p>No observed time window is available for interval analysis.</p></div>}
             </RetainedPanel>
           </div>
         </div>
         <div className="flow-lab-investigation" hidden={!showInvestigation}>
-          <RetainedPanel active={showInvestigation} series={series}><StableInvestigation {...plotProps} onSeek={onSeek} /></RetainedPanel>
+          <RetainedPanel active={showInvestigation} series={series} seconds={seconds} selectionRevision={selectionRevision}><StableInvestigation {...plotProps} onSeek={onSeek ? seek : undefined} /></RetainedPanel>
         </div>
       </div>
     </section>

@@ -18,12 +18,18 @@ This is a **local, historical** study, not the authored synthetic feed, a native
 
 The expressly selected source day is **2026-11-17 UTC**. The playhead spans **04:06:00–04:10:30 UTC inclusive**, initially paused at **04:09:31 UTC** at 4× speed. The 1-minute publisher OHLCV candles run from **00:40:00 through 04:09:00 UTC** (end 04:10:00 exclusive), and a bar appears only once it has closed by the playhead. Missing bars remain missing. Book states are actual **top-20-per-side, once-per-minute** replacements shown with their source block time; between replacements the last sampled state is held, not interpolated or marked fresh. Prints are only the `crossed=true` fill rows in the selected interval, filtered to these markets and shown at their source timestamps (including ties); they are **not** a complete order-event or account tape. Derived spread, depth, flow and liquidity views describe only this bounded subset. Exact source decimals are retained; no funding, index or mark series, wallet/position data, order or trade IDs, quote/event continuity, or intervening L2 changes are included. Do not infer live freshness, causality within tied timestamps, an exchange receipt, or a complete trading history from this study.
 
-**Latest timestamp group** combines all fills at the latest exact source UTC
-timestamp: count, buy/sell base volume and group VWAP, without choosing
-a last side or price from tied rows. Reservoir admits only buy/sell fills;
+**Latest timestamp group** combines the selected market's admitted fills at its
+latest exact source UTC timestamp: count, buy/sell base volume and group VWAP,
+without choosing a last side or price from tied rows. This is a group within the
+bounded source subset, not a market-wide timestamp sequence. Reservoir admits
+only buy/sell fills;
 unknown-side evidence is handled separately in native Flow Lab, not this header.
-A unique timestamp retains its single-print readout. Execution stepping admits
-the entire tied group together; row order does not establish causality.
+A unique timestamp retains its single-print readout. **Next execution** remains
+enabled until the fixed extract endpoint, independent of whether any future
+print exists. Activating it explicitly pauses at the next timestamp group,
+or at the known extract end if none remains. Its enabled state therefore does
+not reveal future activity. Execution stepping admits the entire tied group
+together; row order does not establish causality.
 The overview's **observed signed total** is known
 buy minus sell size since the extract start through the playhead, not the
 width-dependent, continuity-qualified CVD run in Flow Lab.
@@ -33,9 +39,12 @@ width-dependent, continuity-qualified CVD run in Flow Lab.
 The historical **Flow Lab** replaces the market overview beneath the study's
 persistent header and transport; **Market overview** returns to it. The lab uses
 only the selected market's observed prefix through the playhead, not the rest of
-the bundled file. Its footprint and volume profile, **Depth map**, delta/CVD
-timeline, ranked intervals and exact-print inspector share one selected bucket.
-**Flow interval** offers 5, 10, 15 or 30 seconds, initially 10.
+the bundled file. **Footprint** (the default) with volume profile, **Tape** and
+**Depth map** share the selected interval with the delta/CVD timeline, ranked
+intervals and investigation rail. Tape replaces the main plot, not the transport
+or investigation context. **Flow interval** offers 5, 10, 15 or 30 seconds,
+initially 10. Historical analytical updates remain limited to 10 Hz; opening
+Tape neither requests more history nor changes source sampling.
 
 In the native terminal, select **Resting** and open **Flow Lab** from the chart.
 This is a document-local, frozen view of the exact last painted chart snapshot,
@@ -97,11 +106,32 @@ retained window, then the highest-volume valid closed populated bucket (with an
 unambiguous source segment and available VWAP), then the highest-volume populated
 bucket, then the latest bucket. This is **retrospective selection**, not an
 advance alert. Ranked candidates likewise describe already observed activity;
-later response does not enter classification or ranking. Manual selection stays
-on its interval while retained. When changing **Flow interval**, its latest
-included instant is the stable reference: select the new bucket containing that
-instant, rather than reranking to a different event. This preserves the time
-being compared, not its volume, CVD anchor or closure status across widths.
+later response does not enter classification or ranking. On rewind, a default
+chosen retrospectively at a later cutoff is discarded and chosen again using
+only the rewound prefix, even if its old interval overlaps that prefix. Interval
+overlap does not make the later choice available at an earlier cutoff.
+
+An operator-selected interval stays selected while retained, but a rewind
+within that bin clips the selection to its admitted part. Later time coordinates,
+pins and outcomes that have lost admission are discarded, not held for automatic
+restoration when playback advances. An interval with no retained admitted part
+cannot remain selected. When changing **Flow interval**, the selection's latest
+still-admitted included instant is the stable reference: select the new bucket
+containing that instant, rather than reranking to a different event. An explicit
+Tape pin instead anchors the exact selected group timestamp through
+5/10/15/30-second regrouping while that observation remains admitted.
+This preserves the time being compared, not its volume, CVD anchor or closure
+status across widths. Neither interval selection nor a pin moves the playhead.
+
+Tape pins are separate from exploratory hover and from **Bookmark interval**.
+A group pin can narrow to an exact price or an individual constituent; its
+constituent number identifies source enumeration, not venue execution order.
+Returning to Footprint locates the containing grouped cell while retaining the
+exact price and group time. Switching views retains Tape's filters and page,
+but stops Follow. Selecting a different interval clears the pin and cell band.
+Pins and bands do not survive incompatible market/source/clock scope, loss of
+retained evidence or rewind before the pinned observation, even while Tape is
+hidden. They are in memory, not a saved investigation.
 
 ### Walkthrough: BTC, then HYPE
 
@@ -109,9 +139,11 @@ being compared, not its volume, CVD anchor or closure status across widths.
    **04:09:31 UTC**, open **Flow Lab**, and keep **Flow interval** at 10 seconds.
    Start with a closed bucket; the bucket containing the playhead is partial.
 2. Select an interval in the timeline or event list. Inspect the footprint's
-   executed sell/buy quantities, unknown-side volume and profile, then read the
-   exact prints. A large observed size is a question to investigate, not a signal
-   to trade.
+   executed sell/buy quantities, unknown-side volume and profile. Choose **Tape**
+   (or press **T** with lab focus outside text entry) to read exact timestamp
+   groups and their prints. Without a manual pin, detail starts at the largest
+   matching group, labeled as a default rather than a pin or alert. A large
+   observed size is a question to investigate, not a signal to trade.
 3. Use **Bookmark interval**, select another closed bucket and read
    **Interval comparison**. Check the timestamp groups and baseline before
    interpreting a volume multiple or response. Bookmarks are local, in memory;
@@ -126,13 +158,150 @@ being compared, not its volume, CVD anchor or closure status across widths.
    sample UTC, not a receipt clock; its source-sample age is not delivery latency.
 5. **Jump to interval** pauses the historical transport at the selected closed
    interval's last included instant (`end − 1 nanosecond`, mapped to the study's
-   millisecond clock). It cannot reveal beyond the current cursor; rewinding removes
-   later evidence from the lab. To inspect later data, advance the transport
-   explicitly first.
+   millisecond clock). In Tape, **Jump to group** instead pins and pauses at the
+   active group's exact timestamp, mapped to that same clock. These are explicit
+   seek actions, unlike selecting a row or price. Neither reveals beyond the
+   admitted prefix; rewinding removes later evidence from every view. Advance
+   the transport explicitly to inspect later data.
 6. Choose **Market overview**, switch to HYPE and repeat in that market's own
    scope. BTC is USDT-quoted and HYPE USDC-quoted; both settle in USDC. Do not
    subtract their price levels or treat the quote currencies as equivalent.
    Compare the questions and evidence quality, not a consolidated tape.
+
+### Tape exercise: one price or six?
+
+Use the bundled BTC perpetual on **2026-11-17 UTC**, initially paused at
+**04:09:31**, with a **10-second** Flow interval. Quantities below are **BTC**;
+prices are **USDT**, not settlement collateral. Intervals are start-inclusive
+and end-exclusive. These teaching examples describe the selected crossed-fill
+subset, not the frequency of such activity in the market.
+
+1. Select **04:08:10–04:08:20 (A)** in the timeline or interval list and choose
+   **Tape**. Use **Clear tape filters**, **Timestamp groups**, side **all** and
+   a blank **Minimum tape size**. Read the all-interval count and signed delta,
+   then select the **04:08:13.457** group. Read its size, largest constituent and
+   distinct-price count in **Timestamp evidence**.
+2. **Bookmark interval**, then select **04:08:40–04:08:50 (B)** and inspect
+   **04:08:40.612**. Keep the interval comparison separate from the timestamp
+   detail: neither group is the whole ten-second interval.
+
+   | Observation | A | B |
+   | --- | ---: | ---: |
+   | All interval prints | 32 | 29 |
+   | All interval buy minus sell, BTC | -4.99182 | -6.11926 |
+   | Selected group UTC | 04:08:13.457 | 04:08:40.612 |
+   | Group prints (all sells) | 17 | 21 |
+   | Group size, BTC | 5.87318 | 6.16114 |
+   | Largest individual print, BTC | 1.68746 | 1.15526 |
+   | Distinct exact prices | 1 | 6 |
+   | Exact price or span, USDT | 64,930 | 64,918–64,923 |
+
+3. In B's detail choose **Exact prices**. Read count and volume independently:
+
+   | Exact price, USDT | Prints | Sold, BTC |
+   | --- | ---: | ---: |
+   | 64,923 | 12 | 0.87866 |
+   | 64,922 | 3 | 1.23817 |
+   | 64,921 | 1 | 0.10646 |
+   | 64,920 | 1 | 0.61614 |
+   | 64,919 | 2 | 2.15750 |
+   | 64,918 | 2 | 1.16421 |
+   | **Whole timestamp group** | **21** | **6.16114** |
+
+   The most prints occurred at 64,923; the most volume occurred at 64,919.
+   Six exact prices at one timestamp do not establish an ordered sweep.
+4. Pin **64,922**, then choose **All group prints**. The narrow pin is **three
+   sells / 1.23817 BTC**, not the **21 / 6.16114 BTC** whole group or the
+   **29 prints** in the interval. All 21 constituents remain available, including
+   equal-looking records; the two 0.00018 BTC prints at 64,923 are distinct rows.
+   Select a constituent to pin that record rather than every print at its price.
+   Return to **Footprint** to see the containing cell and exact pin. A grouped
+   footprint cell is a price band, not necessarily one exact price.
+5. From a populated footprint cell, use **Open cell tape**, or **T** while that
+   cell is focused. This opens the cell's interval with its **[low, high)** band
+   and clears the previous pin. It is not a drill from the whole-window profile.
+   A held footprint cell remains that cell only while its evidence is retained;
+   losing it expires the hold rather than silently selecting the point of control
+   (POC) or another cell. Select another populated cell explicitly to drill again.
+   For a concrete drill, first clear tape filters, then return to **Footprint**
+   and open B's **[64,920, 64,930)** row at **10-USDT price grouping** (not the
+   10-second time width). With side **all** and a blank minimum, the cell's
+   in-band evidence is **22 prints / 2.85284 BTC**. **Timestamp groups** instead
+   represents **27 prints / 6.17477 BTC**: it retains whole matching groups,
+   including their out-of-band prints. Those larger totals are not the cell's
+   executed quantity. Toggle only to **Individual prints**, keeping the cell
+   band, side **all** and the minimum blank, to isolate the exact footprint
+   evidence: **22 prints / 2.85284 BTC**. Timestamp detail still shows its whole
+   group, not just the cell's constituents.
+
+   Use **Clear tape filters** to remove the band before comparing unrestricted
+   intervals; that control does not clear a valid pin. Do not clear the band
+   when reconciling individual-print results to the footprint cell.
+
+#### Repeatable minimum-size filter
+
+1. On B, clear filters, choose **Individual prints**, side **all**, and enter
+   **6** in **Minimum tape size**. The unit is **BTC per print**: none of B's
+   selected group's constituents qualifies. An empty result is not no activity;
+   the all-interval summary remains present.
+2. Change only to **Timestamp groups**. The threshold is now **BTC per whole
+   exact-timestamp group**. B's **6.16114 BTC** group qualifies. Open it and use
+   **All group prints** to recover all **21** constituents, not just prints
+   individually larger than the minimum.
+3. Select A and repeat both modes at **6 BTC**. Its **5.87318 BTC** group fails
+   the group minimum too; its constituents also fail the individual minimum.
+   No threshold changes the underlying interval totals, delta, eligibility,
+   percentiles, response or classification.
+4. Return to B, clear filters, and compare **Tape side** with a footprint-cell
+   band. In group mode, a group qualifies when the **same constituent** matches
+   both side and band; its full size is tested and the whole group is retained,
+   including other sides/prices. In print mode, only qualifying individual
+   records remain. Read the represented count and size against the all-interval
+   totals: they cover all result pages, not only the current page. Detail always
+   contains the full group: its count, size, price ladder and interval share are
+   not recalculated from matching constituents. A retained pin outside the filter
+   is labeled as such, never presented as a matching row.
+
+Ordinary nonnegative decimal minimums such as `0`, `.5` and `1.` are accepted;
+blank means no threshold. Negative, exponent, malformed or overlong input
+produces an invalid-filter state with no matching rows, not a zero-size market.
+An unknown-side filter is meaningful for eligible native evidence; Reservoir
+contains only buy/sell fills.
+
+**Navigation and replay.** Tape lists the selected market's admitted groups
+newest timestamp first, not a market-wide execution sequence. Use Up/Down and
+Home/End to navigate rows across bounded pages; Left/Right changes the selected
+interval. Tab reaches the controls and price/constituent buttons; hover does not
+commit a pin. In historical Tape, **Follow tape** follows the newest admitted
+populated interval and newest group during playback without seeking. Manual
+interval/row/price selection or a view switch stops Follow. Explicitly turning
+**Follow tape** off pins the exact group currently displayed in detail, even if
+that group is outside the active filter; it does not seek or pause playback.
+Keyboard focus entering **Timestamp evidence** also stops Follow and locks its
+displayed group without seeking. Focus alone does not select a price or
+constituent; activate its button to narrow the pin.
+
+**Freeze replay** while following likewise pins the displayed exact group,
+including a filtered-out group, and stops Follow. It pauses at the currently
+displayed analytical prefix, not at the group's timestamp or a newer hidden
+clock; resume with the ordinary transport. Filters do not replace that pin with
+a matching group. **Jump to group** is a separate, explicit rewind and pause at
+the group's timestamp. Native Flow Lab is already frozen and offers neither
+Follow nor these replay seeks. Selecting or focusing a group never admits its
+future.
+
+**Keep book evidence separate.** The 64,922 pin identifies only the selected
+timestamp's three sells. The two minute book samples at **04:08:00.021** and
+**04:09:00.005** delimit a different, broader observation window: it contains
+five observed sells at that price totaling **1.24736 BTC**, including two after
+the selected group. Tape does not automatically broaden the pin to that window
+or calculate a book/prints residual or a continuous best-bid visit. Use Depth
+map to inspect dated samples separately; neither their change nor an arithmetic
+residual establishes additions, cancellations, queue behavior or an iceberg.
+At **04:09:00.004**, the second sample is not yet admitted and cannot supply an
+end size or change. Missing or out-of-depth rows remain unknown, not zero.
+The source supplies neither parent-order IDs nor trader identity or order within
+a timestamp tie; group size does not mean one order or one print.
 
 ### BTC benchmarks and an ETH reset
 
@@ -190,6 +359,33 @@ These are bounded summaries of observations, not complete-market estimates:
   Unknown-side-only activity has observed volume but unavailable signed delta;
   balanced known buys and sells can have a genuine delta of zero. With mixed
   known/unknown sides, delta describes only the known-side portion.
+- **Tape groups and exact prices:** a group contains every admitted print at
+  exactly the same grouping timestamp, regardless of side. Reservoir uses source
+  UTC; native uses the admission frontier, with original receipt evidence retained
+  separately. Groups are newest first; exact-price rows are descending by exact
+  price. Constituent order is original source enumeration, not inferred sequence.
+  Equal-looking records are not deduplicated. Group/price totals separate buy,
+  sell and unknown size; unknown-only evidence is not a measured known-side zero.
+  The largest group is selected by exact total size; an equal maximum uses the
+  earliest timestamp. A group's share is its size divided by all interval size,
+  not filtered size; a zero denominator is unavailable.
+- **Tape size distribution:** median (p50), p90 and maximum use individual sizes
+  across **all interval prints**, not group sizes, the active pin, matching rows
+  or one page. For `n > 0`, sort exact sizes ascending and use nearest-rank
+  `ceil(p × n)` (one-based) for p50 and p90; an even-count median is not the mean
+  of the central pair. No prints means unavailable statistics.
+- **Tape rates:** prints/s is all interval print count divided by the fixed
+  interval duration; buy/s and sell/s are known-side base size divided by that
+  same duration. Rates require a populated, closed interval with an unambiguous
+  eligible segment. Any unknown-side print, even one of zero size, withholds
+  buy/s and sell/s, not merely that print's contribution. These are averages over
+  a bounded interval, not instantaneous arrival rates or a complete-market tape.
+  Partial/ambiguous intervals can retain exact prints and size distributions
+  while withholding rates; changing a filter never repairs eligibility.
+  Terminating decimal rates are returned exactly, without a six-place limit.
+  Nonterminating division is labeled `≈` and truncated, not rounded, to six
+  fractional digits; a positive nonterminating result below that display
+  precision uses `<0.000001`, never zero.
 - **VWAP and CVD:** `VWAP = Σ(price × size) / Σ(size)` over admitted prints.
   CVD sums delta within the current eligible run, not exchange-wide flow or the
   overview's extract-start observed signed total. It requires positive volume,
@@ -253,7 +449,18 @@ zero is unsigned `0.0000 bp` and missing evidence is **Unavailable**. Thresholds
 use unrounded arithmetic: even `+1.0000 bp` can exceed the 1 bp stalled cutoff.
 Ages use exact timestamp differences before formatting (for example `4.100s`,
 or `<0.001s` for a positive submillisecond age); exact evidence remains available.
-Compact plot labels are not authoritative.
+Compact plot labels are not authoritative. Tape filtering, price membership,
+quantity addition, ranking and percentiles use exact decimals, not shortened
+labels. Size thresholds are in the displayed source base unit, never quote
+notional or a substituted contract unit. Original print price/size strings remain
+available; summed decimals can omit insignificant trailing zeros. Tape shares
+and relative count/volume bars are presentation aids: a nonzero share below
+0.01% is labeled `<0.01%`, and a share below 100% that would round to 100% is
+`>99.99%`, not a false endpoint. Small nonzero rates remain distinguishable
+from zero; missing evidence stays unavailable. A broad price span, high print
+rate, signed trade volume and in-bin response are descriptive observations,
+not an execution path. Signed volume is not displayed book imbalance or
+order flow imbalance (OFI) derived from book changes.
 
 ### Depth evidence: bins, samples and rebound eligibility
 
