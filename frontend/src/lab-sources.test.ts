@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import type { Instrument, PlotTrade, Reference, Source, VisualColumn, VisualGrid } from './api.ts';
 import type { StudyMarket } from './history/study-model.ts';
-import { STUDY_END_MS, STUDY_START_MS, studyAt } from './history/study-model.ts';
+import { STUDY_END_MS, STUDY_START_MS, parseStudy, studyAt } from './history/study-model.ts';
 import { nativeSeries, studySeries } from './lab/sources.ts';
 import { analyze } from './lab/model.ts';
 
@@ -98,10 +99,30 @@ test('Reservoir keeps all five real snapshots sparse without filling the cursor 
   assert.deepEqual(first.books.map(book => book.t), [BigInt(STUDY_START_MS) * 1_000_000n]);
   assert.deepEqual(all.books.map(book => book.t), [0, 1000, 2000, 3000, 4000].map(offset => BigInt(STUDY_START_MS + offset) * 1_000_000n));
   assert.ok(all.books.every(book => book.observed === book.t));
-  assert.deepEqual(all.books[0]!.bids, [['99.1234567890123456789', '0.000000000000000001']]);
+  assert.deepEqual(all.books[0]!.bids, [['99.1234567890123456789', '0.000000000000000001', 1]]);
+  assert.deepEqual(all.books[0]!.asks, [['100', '3', 2]]);
+  assert.strictEqual(all.books[0]!.bids, value.books[0]![2]);
+  assert.strictEqual(all.books[0]!.bids[0], value.books[0]![2][0]);
+  assert.strictEqual(all.books[0]!.asks, value.books[0]![3]);
   assert.equal(all.key, first.key);
   assert.deepEqual(studySeries(studyAt(value, STUDY_START_MS + 999)), first);
   assert.deepEqual(studySeries({ ...studyAt(value, STUDY_START_MS + 999), book: null }).books, []);
+});
+
+test('Reservoir retains changing BTC 64922 order counts only after each sampled book is admitted', () => {
+  const study = parseStudy(readFileSync(new URL('./history/reservoir.json', import.meta.url), 'utf8'));
+  const market = study.markets.find(market => market.symbol === 'BTC')!;
+  const before = studySeries(studyAt(market, Date.UTC(2026, 10, 17, 4, 9, 0, 4)));
+  const after = studySeries(studyAt(market, Date.UTC(2026, 10, 17, 4, 9, 0, 5)));
+  const firstBid = before.books.at(-1)!.bids.find(([price]) => price === '64922');
+  const secondBid = after.books.at(-1)!.bids.find(([price]) => price === '64922');
+  assert.equal(before.books.length, 3);
+  assert.equal(before.books.at(-1)!.t, BigInt(Date.UTC(2026, 10, 17, 4, 8, 0, 21)) * 1_000_000n);
+  assert.deepEqual(firstBid, ['64922', '2.0026', 5]);
+  assert.equal(before.books.some(book => book.t === BigInt(Date.UTC(2026, 10, 17, 4, 9, 0, 5)) * 1_000_000n), false);
+  assert.equal(after.books.length, before.books.length + 1);
+  assert.deepEqual(secondBid, ['64922', '1.1048', 6]);
+  assert.strictEqual(secondBid, market.books.find(([at]) => at === Date.UTC(2026, 10, 17, 4, 9, 0, 5))![2][0]);
 });
 
 test('Reservoir future suffix changes cannot affect results, keys or warnings before the cursor', () => {
@@ -148,6 +169,8 @@ test('native lower-edge cells preserve exact base amounts, measured zeros and ob
   assert.deepEqual(series.books[0]!.asks, [
     ['9007199254740993.00000001', '2'], ['9007199254740993.00000002', '9007199254740993.000000000000000001'],
   ]);
+  assert.ok(series.books.every(book => book.bids.every(row => row.length === 2 && row[2] === undefined)
+    && book.asks.every(row => row.length === 2 && row[2] === undefined)));
   assert.equal(series.books[0]!.segment, series.books[1]!.segment);
   assert.deepEqual(series.books[0]!.grid, {
     low: '9007199254740993.00000001', high: '9007199254740993.00000003',

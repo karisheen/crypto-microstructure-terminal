@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import type { Catalog, Frame, VisualColumn, VisualGrid } from '../src/api';
+import { compareDepth } from '../src/depth-ladder-model';
 import { addExact } from '../src/history/flow-bins';
 import { test } from './demo-fixture';
 import { fixtureHttp, readFixtureCatalog } from './fixture-http';
@@ -613,5 +614,165 @@ test('dense native depth keeps keyboard, wheel and resize navigation visible in 
   await plot.press('Home');
   await expect(samples).toHaveValue('0');
   await axisAndWindow(plot, 0, view.prices);
+  await assertNoReacquisition(state);
+});
+
+test('dense native depth row opens a dated grouped level investigation without reacquisition', async ({ page, createdDemo }) => {
+  const state = await openDenseDepth(page, createdDemo);
+  const { view, retained, frame, dialog, lab, depth, samples, price, primary } = state;
+  const rowIndex = 64;
+  const low = view.prices[rowIndex]!, high = addExact(low, view.price_step);
+  expect(retained).toHaveLength(48);
+  for (const column of retained) expect(column.asof?.receive_mono_ns).toBe(column.time_ns);
+  // Independently admit and deduplicate prints in the selected sample interval.
+  const intervalPrints = (prior: VisualColumn, current: VisualColumn) => {
+    const seen = new Set<string>();
+    return view.trades.filter(trade => {
+      const t = BigInt(trade.time_ns);
+      if (t <= BigInt(prior.time_ns) || t >= BigInt(current.time_ns)
+        || compareDepth(trade.price, low) < 0 || compareDepth(trade.price, high) >= 0
+        || trade.is_subscription_history || trade.base_quantity === null || !trade.segment_id
+        || !trade.asof.session_id || trade.asof.clock_id !== view.clock_id
+        || BigInt(trade.asof.receive_mono_ns) > t) return false;
+      const key = JSON.stringify([trade.id, trade.asof.session_id, trade.asof.clock_id,
+        trade.asof.ingest_ordinal, trade.asof.event_index, trade.asof.receive_mono_ns]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
+  // This synthetic fixture has equal sampling and receipt clocks, measured zero
+  // on both sides of this bin, and actual trades strictly between the books.
+  const candidate = (index: number) => {
+    const prior = retained[index - 1], current = retained[index];
+    return !!prior?.asof && !!current?.asof
+      && BigInt(prior.time_ns) < BigInt(current.time_ns)
+      && BigInt(current.time_ns) < BigInt(view.end_ns)
+      && prior.asof.receive_mono_ns === prior.time_ns
+      && current.asof.receive_mono_ns === current.time_ns
+      && prior.cells[rowIndex]?.[0] === '0' && prior.cells[rowIndex]?.[1] === '0'
+      && current.cells[rowIndex]?.[0] === '0' && current.cells[rowIndex]?.[1] === '0'
+      && intervalPrints(prior, current).some(trade => compareDepth(trade.base_quantity!, '0') > 0);
+  };
+  const index = [24, ...Array.from({ length: 47 }, (_, offset) => offset + 1)].find(candidate);
+  if (index === undefined) throw new Error('Expected two distinct, equal-clock measured-zero books bracketing a positive observed print');
+  const prior = retained[index - 1]!, current = retained[index]!;
+  expect(BigInt(prior.time_ns)).toBeLessThan(BigInt(current.time_ns));
+  expect(prior.asof!.receive_mono_ns).toBe(prior.time_ns);
+  expect(current.asof!.receive_mono_ns).toBe(current.time_ns);
+  expect(BigInt(current.time_ns)).toBeLessThan(BigInt(view.end_ns));
+  const mono = (ns: bigint) => {
+    const delta = ns - BigInt(view.start_ns), magnitude = delta < 0n ? -delta : delta;
+    const fraction = (magnitude % 1_000_000_000n).toString().padStart(9, '0').replace(/0+$/, '') || '0';
+    return `${delta < 0n ? '-' : '+'}${magnitude / 1_000_000_000n}.${fraction}s`;
+  };
+  const age = (ns: bigint) => `${ns / 1_000_000_000n}.${(ns % 1_000_000_000n / 1_000_000n).toString().padStart(3, '0')}s`;
+
+  await samples.selectOption(String(index));
+  const options = await price.locator('option').evaluateAll(nodes => nodes.map(node => ({
+    value: node.value, text: node.textContent ?? '',
+  })));
+  const matching = options.filter(option => option.text === `[${low}, ${high}) ${primary.quote.ticker} · bid`
+    || option.text === `[${low}, ${high}) ${primary.quote.ticker} · bid · decrease/rebound`);
+  expect(matching).toHaveLength(1);
+  await price.selectOption(matching[0]!.value);
+  await expect(depth.getByRole('region', { name: 'Selected depth evidence' }))
+    .toContainText(`bid price bin [${low}, ${high}) ${primary.quote.ticker} · resting size ${current.cells[rowIndex]![0]} base units`);
+  const technical = depth.locator('details.lab-depth__technical');
+  await technical.locator(':scope > summary').click();
+  await expect(technical).toContainText(`t=${current.time_ns} ns · observed=${current.asof!.receive_mono_ns} ns`);
+  await expect(technical.locator('.lab-depth__reference dt', { hasText: /^Clock$/ }).first().locator('..').locator('dd')).toHaveText(view.clock_id);
+  await technical.locator(':scope > summary').click();
+  const interval = await lab.getByLabel('Selected interval; use Left and Right arrows, Home or End').innerText();
+
+  const traceRow = depth.getByRole('button', { name: 'Trace depth row', exact: true });
+  await expect(traceRow).toBeEnabled();
+  await traceRow.click();
+  const investigation = dialog.getByRole('complementary', { name: 'Level investigation', exact: true });
+  await expect(investigation).toBeVisible();
+  await expect(investigation.locator('.level-trace-identity h2')).toHaveText(`[${low}, ${high}) ${primary.quote.ticker}`);
+  await expect(investigation.locator('.level-trace-identity')).toContainText(`Selected sample · ${mono(BigInt(current.time_ns))}`);
+  await expect(investigation.locator('.level-trace-identity')).toContainText('Half-open [low, high) native price bin · not an exact-price queue');
+  await expect(investigation.getByRole('combobox', { name: 'Resting side' })).toHaveValue('bid');
+  await expect(investigation.getByRole('button', { name: 'At timestamp' })).toHaveCount(0);
+  await expect(investigation.getByRole('region', { name: 'At timestamp · exact price', exact: true })).toHaveCount(0);
+  await expect(investigation.getByRole('button', { name: 'Snapshot sweep' })).toHaveCount(0);
+  const metadata = investigation.locator('details').filter({
+    has: page.locator('summary').filter({ hasText: /^Evidence and arithmetic$/ }),
+  });
+  await metadata.locator(':scope > summary').click();
+  await expect(metadata).toContainText('Half-open [low, high) native price bin');
+  await expect(investigation.locator('.level-trace-cutoff'))
+    .toContainText(`Exclusive arithmetic cutoff · ${view.end_ns} ns · monotonic; not a book observation`);
+  await expect(metadata).toContainText(frame.source.label);
+  await expect(metadata).toContainText(view.clock_id);
+  for (const [position, column] of [prior, current].entries()) {
+    const asof = column.asof!;
+    const reference = JSON.stringify([asof.session_id, asof.clock_id,
+      asof.ingest_ordinal, asof.event_index, asof.receive_mono_ns]);
+    const quote = metadata.locator('.level-trace-quote').nth(position);
+    await expect(quote).toContainText(`${position === 0 ? 'Earlier' : 'Later'} sample ${mono(BigInt(column.time_ns))}`);
+    await expect(quote).toContainText(`source observation ${mono(BigInt(asof.receive_mono_ns))}`);
+    await expect(quote).toContainText(`Sampling frontier t=${column.time_ns} ns`);
+    await expect(quote).toContainText(`original receipt observed=${asof.receive_mono_ns} ns · monotonic.`);
+    await expect(quote).toContainText(`Native reference [session, clock, ingest ordinal, event index, receipt ns] · ${reference}`);
+  }
+  await expect(metadata).toContainText('synthetic');
+  await metadata.locator(':scope > summary').click();
+
+  const book = investigation.getByRole('region', { name: 'Dated book evidence' });
+  const earlier = book.locator('.level-trace-observation').first();
+  const later = book.locator('.level-trace-observation').last();
+  await expect(earlier).toContainText(`Earlier sample${mono(BigInt(prior.time_ns))}`);
+  await expect(earlier.locator('.level-trace-observation-value b')).toHaveText(`0 ${primary.base.ticker}`);
+  await expect(earlier.locator('.level-trace-observation-value')).toContainText('Observed price bin · bid');
+  await expect(earlier.locator('.level-trace-age')).toHaveText(`Source observation ${mono(BigInt(prior.asof!.receive_mono_ns))} · age at selected event ${age(BigInt(current.time_ns) - BigInt(prior.asof!.receive_mono_ns))}`);
+  await expect(later).toContainText(`Later sample${mono(BigInt(current.time_ns))}`);
+  await expect(later.locator('.level-trace-observation-value b')).toHaveText(`0 ${primary.base.ticker}`);
+  await expect(later.locator('.level-trace-observation-value')).toContainText('Observed price bin · bid');
+  await expect(later.locator('.level-trace-age')).toHaveText(`Source observation ${mono(BigInt(current.asof!.receive_mono_ns))} · age at exclusive cutoff ${age(BigInt(view.end_ns) - BigInt(current.asof!.receive_mono_ns))}`);
+  await expect(book.locator('.level-trace-path')).toContainText('Path unknown');
+  const math = book.locator('.level-trace-math');
+  await expect(math.locator('div').first()).toContainText('Displayed bid change (later − earlier)Unavailable');
+  await expect(math.locator('div').nth(1)).toContainText('Arithmetic residual (change + observed sells)Unavailable');
+  await expect(investigation.locator('.level-trace-reasons'))
+    .toContainText('Native price bins aggregate [low, high); exact-price book change and residual are unavailable.');
+
+  // Keep observed flow even when both dated resting sizes are measured zero.
+  const trades = intervalPrints(prior, current);
+  expect(trades.some(trade => compareDepth(trade.price, low) >= 0
+    && compareDepth(trade.price, high) < 0 && compareDepth(trade.base_quantity!, '0') > 0)).toBe(true);
+  let buy = '0', sell = '0', unknown = '0', total = '0', known = false;
+  for (const trade of trades) {
+    const size = trade.base_quantity!;
+    total = addExact(total, size);
+    if (trade.taker_side === 'buy') { buy = addExact(buy, size); known = true; }
+    else if (trade.taker_side === 'sell') { sell = addExact(sell, size); known = true; }
+    else unknown = addExact(unknown, size);
+  }
+  expect(compareDepth(total, '0')).toBeGreaterThan(0);
+  const flow = investigation.getByRole('region', { name: 'Between book samples · native price bin' });
+  await expect(flow).toContainText(`${trades.length} observed prints`);
+  const amount = (label: string) => flow.getByText(label, { exact: true }).locator('..').locator('dd');
+  await expect(amount('Sell')).toHaveText(known ? `${sell} ${primary.base.ticker}` : 'Unavailable');
+  await expect(amount('Buy')).toHaveText(known ? `${buy} ${primary.base.ticker}` : 'Unavailable');
+  await expect(amount('Unknown side')).toHaveText(trades.length ? `${unknown} ${primary.base.ticker}` : 'Unavailable');
+  await expect(amount('All observed')).toHaveText(trades.length ? `${total} ${primary.base.ticker}` : 'Unavailable');
+
+  await expect(depth.locator('.lab-depth__trace-context')).toContainText(`Committed bid bin: [${low}, ${high})`);
+  await expect(depth.locator(`.lab-depth__committed[data-sample="${index}"][data-row="${matching[0]!.value}"]`)).toHaveCount(1);
+  await investigation.getByRole('button', { name: 'Back to events' }).focus();
+  await page.keyboard.press('l');
+  await expect(investigation).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Trace level' })).toHaveAttribute('aria-pressed', 'false');
+  await expect(traceRow).toBeFocused();
+  await expect(samples).toHaveValue(String(index));
+  await expect(price).toHaveValue(matching[0]!.value);
+  await expect(lab.getByLabel('Selected interval; use Left and Right arrows, Home or End')).toHaveText(interval, { useInnerText: true });
+  await traceRow.press('l');
+  await expect(investigation).toBeVisible();
+  await expect(investigation.locator('.level-trace-identity')).toContainText(`[${low}, ${high}) ${primary.quote.ticker}`);
+  await investigation.getByRole('button', { name: 'Back to events' }).click();
+  await expect(investigation).toHaveCount(0);
   await assertNoReacquisition(state);
 });

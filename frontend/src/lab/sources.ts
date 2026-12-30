@@ -42,8 +42,7 @@ export function studySeries(view: StudyView): Series {
     if (at > view.atMs || at > view.book[0]) break;
     const t = BigInt(at) * MS;
     if (t < start) continue;
-    books.push({ t, observed: t, segment: key, ref: identity(key, String(at), block),
-      bids: bids.map(([price, size]) => [price, size] as const), asks: asks.map(([price, size]) => [price, size] as const) });
+    books.push({ t, observed: t, segment: key, ref: identity(key, String(at), block), bids, asks });
   }
   return { key, symbol: view.market.symbol, base: view.market.symbol, quote: view.market.quote,
     source: `Hydromancer B.V. · Hydromancer Reservoir (reservoir.hydromancer.xyz) · CC BY 4.0 · HF revision ${STUDY_REVISION}`,

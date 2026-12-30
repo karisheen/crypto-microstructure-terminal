@@ -44,7 +44,9 @@ Independent presentation; no Hydromancer or Hyperliquid endorsement.
   the historical transport. Switch the linked main plot between **Footprint**,
   **Tape** and **Depth map** alongside delta/CVD and candidate intervals. Inspect
   exact timestamp groups, individual prints and exact-price splits without
-  moving the playhead. [Workflow and definitions](docs/live-display/reservoir.md#flow-lab).
+  moving the playhead. Pin an exact price or depth row, then use **Trace level**
+  (or **L** with lab focus) to inspect the same level in the investigation rail.
+  [Workflow and definitions](docs/live-display/reservoir.md#flow-lab).
 - **Compare observations, not positions.** **Perp lens** at a qualified Hyperliquid
   default-perpetual primary compares supplied context with an explicit local pin.
   Ordinary offline replay **Event Docket** pins compare exact event envelopes and
@@ -106,8 +108,26 @@ passes in **Individual prints**, but B passes in **Timestamp groups**. Expand
 **All group prints** to retain all 21 records. In **Exact prices**, 64,923 USDT
 has **12 prints / 0.87866 BTC**, while 64,919 has **2 / 2.15750 BTC**: the largest
 count and largest volume are different. Pinning 64,922 narrows to **3 / 1.23817
-BTC**, not the whole group or interval. Group totals are not parent orders,
-ordered sweeps or inferred participant actions.
+BTC**, not the whole group or interval. Open **Trace level** to keep that exact
+price and time while comparing the bid's dated samples: **2.00260 BTC** at
+04:08:00.021 (away from best) and **1.10480 BTC** at 04:09:00.005 (best).
+**Between samples** counts **five observed sells / 1.24736 BTC** at this price;
+the displayed change is **−0.89780 BTC**, and change plus observed sells is
+**+0.34956 BTC**, an arithmetic residual, **not measured replenishment**.
+At playhead **04:09:00.004**, the exclusive arithmetic boundary is
+**04:09:00.005**, not an admitted book: the later sample and both derived
+quantities remain unavailable. The compact ledger keeps pinned-price and
+wider observed same-price subtotals separate (not additive), with dated book
+states, ages and conditional arithmetic; missing endpoints leave open windows.
+Mixed/unknown sides require an explicit resting-side choice; a print/book tie
+has no causal ordering. Native book receipt and sampling clocks are separate.
+Optional **Snapshot sweep** uses only a fixed, strictly prior eligible book and
+the whole one-sided timestamp group: a full single-level hypothetical VWAP is
+that exact level price, a multi-level one is approximate, and insufficient
+displayed depth yields no full-walk VWAP. Neither it nor **Compare synthetic
+paths** reconstructs actual fills or unseen order changes.
+[Trace walkthrough and limits](docs/live-display/reservoir.md#trace-a-price-level).
+Group totals are not parent orders, ordered sweeps or inferred participant actions.
 [Step-by-step counts, six-price split and filter exercise](docs/live-display/reservoir.md#tape-exercise-one-price-or-six).
 
 Tape filters leave all-interval totals, nearest-rank p50/p90, maximum and response
@@ -128,12 +148,16 @@ or incompatible source/clock scope invalidates affected pins and bands.
 
 Native **Resting → Flow Lab** instead freezes the last painted chart at open;
 the underlying source continues. Close and reopen for a new snapshot. Native
-Flow Lab has neither Follow nor clock seek. Both paths label their source, clock
-and partial intervals; local bookmarks and pins are not saved. Initial selection
-prefers the highest-volume qualifying burst, with closed/populated fallbacks; selection and
-ranking are retrospective, not advance alerts. Changing interval width preserves
-a manual interval selection's latest included instant; a Tape pin instead keeps
-its exact group timestamp. Neither preserves the CVD run or classification.
+Flow Lab has neither Follow nor clock seek. Level tracing there respects the
+original receipt and admission clocks and native **[low, high)** display bins:
+an exact print price is not an exact resting bin price. Neither native bins nor
+the sparse historical book reconstruct an ordered event path. Both paths label
+their source, clock and partial intervals; local bookmarks and pins are not saved.
+Initial selection prefers the highest-volume qualifying burst, with
+closed/populated fallbacks; selection and ranking are retrospective, not advance
+alerts. Changing interval width preserves a manual interval selection's latest
+included instant; a Tape pin instead keeps its exact group timestamp. Neither
+preserves the CVD run or classification.
 Tape's prints/s uses fixed interval duration and requires a populated, closed,
 eligible interval; any unknown-side print withholds buy/s and sell/s, even at
 zero size. Exact prints may remain available when rates or classification fail.

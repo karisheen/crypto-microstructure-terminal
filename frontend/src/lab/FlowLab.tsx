@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { compareDepth } from '../depth-ladder-model';
 import { DepthMap } from './DepthMap';
@@ -9,6 +9,8 @@ import { Timeline } from './Timeline';
 import { analyze, timeLabel } from './model';
 import type { Bin, Series } from './model';
 import type { TapePin } from './tape-model';
+import { depthScope, makeDepthProjection } from './depth-model';
+import type { LevelTarget } from './level-model';
 import './timeline.css';
 import './lab.css';
 import './depth-map.css';
@@ -18,6 +20,7 @@ const StableDepthMap = memo(DepthMap);
 const StableTimeline = memo(Timeline);
 const StableInvestigation = memo(Investigation);
 const StableTape = memo(Tape);
+const LazyLevelTracePanel = lazy(() => import('./LevelTracePanel').then(module => ({ default: module.LevelTracePanel })));
 
 type TapeBand = { low: string; high: string };
 type MainView = 'footprint' | 'depth' | 'tape';
@@ -26,7 +29,7 @@ type MainView = 'footprint' | 'depth' | 'tape';
 // width changes and explicit selections refresh hidden panels; passive Follow
 // does not advance the selection revision. Bookmarks remain operator-owned.
 // Deactivation must reach the child once, so hidden follow and focus stop.
-const RetainedPanel = memo(function RetainedPanel({ active, children }: { active: boolean; series: Series; seconds: number; selectionRevision: number; pin?: TapePin | null; children: ReactNode }) {
+const RetainedPanel = memo(function RetainedPanel({ active, children }: { active: boolean; series: Series; seconds: number; selectionRevision: number; pin?: TapePin | null; target?: LevelTarget | null; children: ReactNode }) {
   const [mounted, setMounted] = useState(active);
   if (active && !mounted) setMounted(true);
   return active || mounted ? children : null;
@@ -35,6 +38,7 @@ const RetainedPanel = memo(function RetainedPanel({ active, children }: { active
   && previous.seconds === next.seconds
   && previous.selectionRevision === next.selectionRevision
   && previous.pin === next.pin
+  && previous.target === next.target
   && previous.series.key === next.series.key
   && previous.series.basis === next.series.basis
   && previous.series.start === next.series.start
@@ -78,10 +82,25 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
   const [view, setView] = useState<MainView>('footprint');
   const [focusRequest, setFocusRequest] = useState(0);
   const [selectionRevision, setSelectionRevision] = useState(0);
+  const scope = depthScope(series);
+  const resolveDepth = useMemo(() => makeDepthProjection(series), [series]);
   const [tape, setTape] = useState<{
-    key: string; basis: Series['basis']; start: bigint;
+    key: string; basis: Series['basis']; start: bigint; scope: string;
     pin: TapePin | null; band: TapeBand | null; follow: boolean;
-  }>(() => ({ key: series.key, basis: series.basis, start: series.start, pin: null, band: null, follow: false }));
+  }>(() => ({ key: series.key, basis: series.basis, start: series.start, scope, pin: null, band: null, follow: false }));
+  const [bookChoice, setBookChoice] = useState<{
+    scope: string; start: bigint; target: Extract<LevelTarget, { kind: 'book' }>;
+  } | null>(null);
+  const [traceOpen, setTraceOpen] = useState(false);
+  const [traceFocusRequest, setTraceFocusRequest] = useState(0);
+  const root = useRef<HTMLElement>(null);
+  const traceButton = useRef<HTMLButtonElement>(null);
+  const traceRail = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const railHadFocus = useRef(false);
+  const restoreFocus = useRef(false);
+  const wasTraceVisible = useRef(false);
+  const handledTraceFocusRequest = useRef(0);
   const [layout, setLayout] = useState<'split' | 'stacked'>('split');
   const [showTimeline, setShowTimeline] = useState(true);
   const [showInvestigation, setShowInvestigation] = useState(true);
@@ -90,7 +109,7 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
     return result.length > 120 ? result.slice(-120) : result;
   }, [series, seconds]);
   const observedStart = series.observedStart !== undefined && series.observedStart > series.start ? series.observedStart : series.start;
-  const compatible = tape.key === series.key && tape.basis === series.basis && tape.start === series.start;
+  const compatible = tape.key === series.key && tape.basis === series.basis && tape.start === series.start && tape.scope === scope;
   // Membership is resolved from admitted bins, never a cached group or row.
   const pin = useMemo(() => compatible ? admittedPin(tape.pin, bins, observedStart, series.end) : null,
     [compatible, tape.pin, bins, observedStart, series.end]);
@@ -128,14 +147,88 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
   // Discard lost intent during render, including while Tape is hidden. Playback
   // cannot later resurrect a pin, price band or follow from an incompatible scope.
   if (!compatible || tape.pin !== pin || tape.band !== band || tape.follow !== follow) {
-    setTape({ key: series.key, basis: series.basis, start: series.start, pin, band, follow });
+    setTape({ key: series.key, basis: series.basis, start: series.start, scope, pin, band, follow });
   }
   if (!selectionCompatible || selection.point !== point || selection.automaticCutoff !== automaticCutoff) {
     setSelection({ key: series.key, basis: series.basis, start: series.start, point, automaticCutoff });
   }
+  // Resolve book membership only after a deliberate depth trace. The same
+  // bounded admission model as DepthMap prevents retained rows from resurfacing.
+  const bookTarget = useMemo(() => {
+    if (!bookChoice || bookChoice.scope !== scope || bookChoice.start !== series.start || follow
+      || !selectionCompatible || (selectedPoint !== null && !retained)) return null;
+    const target = bookChoice.target;
+    const cutoff = selected && selected.end < series.end ? selected.end : series.end;
+    if (target.t < observedStart || target.t >= cutoff) return null;
+    const sample = resolveDepth(series).samples.find(item => item.book.t === target.t
+      && item.book.ref === target.ref && item.book.observed < cutoff);
+    return sample?.rows.some(row => row.side === target.side && compareDepth(row.price, target.price) === 0) ? target : null;
+  }, [bookChoice, scope, series, resolveDepth, follow, selected, observedStart, selectionCompatible, selectedPoint, retained]);
+  const printTarget = useMemo<LevelTarget | null>(() => pin?.price === undefined ? null
+    : { kind: 'print', t: pin.t, price: pin.price }, [pin]);
+  const target = bookTarget ?? printTarget;
+  const traceActive = traceOpen && target !== null;
+  const traceVisible = showInvestigation && traceActive;
+  const targetKey = target === null ? '' : target.kind === 'print' ? `print:${target.t}:${target.price}`
+    : `book:${target.t}:${target.price}:${target.side}:${target.ref}`;
+  if (bookChoice !== null && bookTarget === null) setBookChoice(null);
+  if (traceOpen && target === null) setTraceOpen(false);
+
+  useLayoutEffect(() => {
+    const stacked = layout === 'stacked' || (root.current?.clientWidth ?? Infinity) <= 780;
+    if (traceVisible) {
+      const requested = handledTraceFocusRequest.current !== traceFocusRequest;
+      if (!wasTraceVisible.current || railHadFocus.current || requested) {
+        const rail = traceRail.current;
+        if (requested && rail) rail.scrollTop = 0;
+        rail?.focus({ preventScroll: true });
+        if (stacked) rail?.scrollIntoView({ block: 'start', inline: 'nearest' });
+      }
+    } else if (wasTraceVisible.current && (railHadFocus.current || restoreFocus.current)) {
+      const origin = returnFocus.current;
+      const destination = origin?.isConnected && !origin.closest('[hidden], [inert]') && !origin.matches(':disabled')
+        ? origin : traceButton.current && !traceButton.current.disabled ? traceButton.current : root.current;
+      destination?.focus({ preventScroll: true });
+      if (stacked) destination?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      railHadFocus.current = false;
+    }
+    restoreFocus.current = false;
+    wasTraceVisible.current = traceVisible;
+    handledTraceFocusRequest.current = traceFocusRequest;
+  }, [traceVisible, traceFocusRequest, targetKey, layout]);
+
+  const closeTrace = useCallback(() => {
+    restoreFocus.current = true;
+    setTraceOpen(false);
+  }, []);
+
+  function openTrace() {
+    if (target === null) return;
+    if (traceVisible) {
+      closeTrace();
+      return;
+    }
+    returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setShowInvestigation(true);
+    setTraceOpen(true);
+    setTraceFocusRequest(request => request + 1);
+  }
+
+  const onTrace = useCallback((next: Extract<LevelTarget, { kind: 'book' }>) => {
+    returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSelectionRevision(revision => revision + 1);
+    setTape(previous => ({ ...previous, pin: null, band: null, follow: false }));
+    setSelection({ key: series.key, basis: series.basis, start: series.start, point, automaticCutoff: null });
+    setBookChoice({ scope, start: series.start, target: next });
+    setShowInvestigation(true);
+    setTraceOpen(true);
+    setTraceFocusRequest(request => request + 1);
+  }, [scope, series.key, series.basis, series.start, point]);
+
   const onSelect = useCallback((bin: Bin) => {
     setSelectionRevision(revision => revision + 1);
     const sameInterval = selected?.start === bin.start && selected.end === bin.end;
+    if (!sameInterval) setBookChoice(null);
     setTape(previous => ({ ...previous, follow: false, pin: sameInterval ? previous.pin : null, band: sameInterval ? previous.band : null }));
     setSelection({
       key: series.key, basis: series.basis, start: series.start,
@@ -145,13 +238,19 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
   const onPin = useCallback((next: TapePin | null) => {
     setSelectionRevision(revision => revision + 1);
     const admitted = admittedPin(next, bins, observedStart, series.end);
+    setBookChoice(null);
     setTape(previous => ({ ...previous, pin: admitted, follow: false }));
     setSelection({ key: series.key, basis: series.basis, start: series.start, point: admitted?.t ?? point, automaticCutoff: null });
   }, [bins, observedStart, point, series.key, series.basis, series.start, series.end]);
   const onClearBand = useCallback(() => setTape(previous => previous.band === null ? previous : { ...previous, band: null }), []);
   const onFollow = useCallback((active: boolean) => {
     const enabled = active && view === 'tape' && onSeek !== undefined;
-    if (enabled) setSelection(previous => previous.automaticCutoff === null ? previous : { ...previous, automaticCutoff: null });
+    if (enabled) {
+      setSelectionRevision(revision => revision + 1);
+      setBookChoice(null);
+      setTraceOpen(false);
+      setSelection(previous => previous.automaticCutoff === null ? previous : { ...previous, automaticCutoff: null });
+    }
     setTape(previous => ({ ...previous, follow: enabled, pin: enabled ? null : previous.pin, band: enabled ? null : previous.band }));
   }, [view, onSeek]);
   const seek = useCallback((ns: bigint) => {
@@ -172,6 +271,7 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
   }, []);
   const onTape = useCallback((bin: Bin, nextBand: TapeBand) => {
     setSelectionRevision(revision => revision + 1);
+    setBookChoice(null);
     setSelection({ key: series.key, basis: series.basis, start: series.start, point: selectionPoint(bin, series.end), automaticCutoff: null });
     setTape(previous => ({ ...previous, pin: null, band: nextBand, follow: false }));
     openTape();
@@ -183,13 +283,16 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
     else setView(next);
   }
 
-  function tapeShortcut(event: KeyboardEvent<HTMLElement>) {
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.key.toLowerCase() !== 't') return;
-    const target = event.target;
-    if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return;
+  function labShortcut(event: KeyboardEvent<HTMLElement>) {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    const key = event.key.toLowerCase();
+    if (key !== 't' && (key !== 'l' || event.shiftKey || event.repeat || target === null)) return;
+    const element = event.target;
+    if (element instanceof HTMLElement && (element.isContentEditable || element.closest('input, textarea, select, [role="textbox"]'))) return;
     event.preventDefault();
     event.stopPropagation();
-    openTape();
+    if (key === 'l') openTrace();
+    else openTape();
   }
   const observed = useMemo(() => {
     let closed = 0;
@@ -243,7 +346,7 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
     : 'Inspect Source & method warnings and interval evidence. Reopening captures a new snapshot, but does not repair missing evidence.';
 
   return (
-    <section className="flow-lab" aria-label="Flow Lab" data-layout={layout} data-investigation={showInvestigation} data-timeline={showTimeline} onKeyDown={tapeShortcut}>
+    <section ref={root} className="flow-lab" aria-label="Flow Lab" tabIndex={-1} data-layout={layout} data-investigation={showInvestigation} data-timeline={showTimeline} onKeyDown={labShortcut}>
       <header className="flow-lab-header">
         <div className="flow-lab-identity">
           <h2>Flow Lab <span>{series.symbol}</span></h2>
@@ -272,6 +375,10 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
             <p>Grid imbalance describes the supplied native [low, high) price range and can change with that range; inspect bounds, missing cells and best quotes outside the grid. Top-20 imbalance describes only the supplied historical rows. ±1 bp imbalance instead uses exact native base sizes within inclusive midpoint ±1 bp endpoints before gridding, only with both outer edges covered. Missing evidence and zero total size do not produce a ratio. None is order-flow imbalance or executable liquidity.</p>
             <p>Initial selection and fallback after retention loss prefer the highest-volume qualifying burst, then the highest-volume valid closed populated interval, then the highest-volume populated interval, then the latest interval. Both are retrospective, not advance alerts. Rewinding before the prefix used for an automatic choice ranks the admitted intervals again, even if that choice's interval remains available. Manual interval choices, including reselecting the same interval, anchor the last included instant, capped by the admitted cutoff; a Tape pin instead anchors its exact group nanosecond. Changing width keeps that exact source point while retained, including width roundtrips; it never seeks. Rewind or scope loss discards future intent. If rewind clips an operator-selected point but leaves its interval available, selection stays in that interval at the newest admitted instant without retaining the lost pin or price band. Bookmarks use current admitted evidence, not saved future outcomes.</p>
             <p>T opens and focuses Tape from the lab, except while editing a field. Left and Right move between intervals from Tape or the interval controls. Tape initially inspects the largest matching timestamp group without pinning it; selecting a group, price or constituent commits a pin without moving replay. A cell price band is a display filter, not an exact price. Filters never redefine all-interval totals. Follow tape tracks the newest admitted populated interval only while Tape is open; manual selections and view changes stop Follow.</p>
+            <h3>Trace a level · L</h3>
+            <p>In Tape, pin a price or an individual print, then choose Trace level or press L. A footprint cell opens a price-band filter in Tape; choose an exact price there first. In Depth map, choose a sample and row, then Trace depth row. The market, replay cursor and selected interval stay in place. L again or Back to events restores the event investigation. The Investigation toggle hides either view.</p>
+            <p>At timestamp includes every observed print at that exact price and time, regardless of tape filters. Between samples broadens time only: it compares the nearest strictly earlier and later admitted samples and counts prints strictly inside that bracket, keeping the timestamp subtotal separate. Until a later sample is admitted, only observations so far are available, not the ending size, change or residual. A depth-row trace compares the selected sample with its immediately preceding sample. Both sampling time and observation time must precede the exclusive cutoff; the cutoff is not a book observation. Equal-time ties cannot establish order.</p>
+            <p>Displayed change needs comparable reported endpoints; the arithmetic residual adds observed opposite-side execution size to that change only when continuity, side attribution and boundary evidence permit. It is not additions, cancellations or refill. Missing levels are unavailable, not zero; sparse samples cannot reveal the intervening path. Native rows remain [low, high) display bins, not exact order prices, and do not support exact-price residuals. Dated sample age is not freshness or proof of availability at a decision.</p>
             <p>Partial means the whole time bucket has not been observed; it cannot be classified as a burst. Withheld means the evidence fails a measure's eligibility requirements, even if a bucket is closed. Closing a bucket does not repair ambiguous continuity. Unknown-side prints contribute to volume, profile and VWAP, not delta. CVD accumulates known-side delta only within a contiguous eligible run; inspect “CVD since” and its reset cause. Empty bins, unknown sides, continuity gaps and continuity-segment changes break the run; partial-window and display-limit starts also bound it. Changing width can change these breaks and even the sign. It is not total observed signed size since extract start. Missing or withheld values are unavailable, not zero.</p>
             <p>A burst requires at least 3 prints, at least 2× the mean size of the preceding 4 adjacent, nonempty, closed same-segment intervals, and at least 70% same-side size with no unknown side. Partial or ambiguous intervals are not classified.</p>
             <p>A stalled burst (absolute response ≤1 bp) is only an absorption candidate. Fading requires the immediately following closed interval to have nonzero same-side size ≤⅓ of the burst, with known sides. Neither identifies passive absorption, exhaustion or a future reversal.</p>
@@ -297,6 +404,11 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
           <button type="button" aria-pressed={view === 'footprint'} onClick={() => changeView('footprint')}>Footprint</button>
           <button type="button" aria-label="Tape" aria-pressed={view === 'tape'} aria-keyshortcuts="T" title="T" onClick={() => changeView('tape')}>Tape <kbd aria-hidden="true">T</kbd></button>
           <button type="button" aria-pressed={view === 'depth'} onClick={() => changeView('depth')}>Depth map</button>
+        </div>
+        <div className="flow-lab-trace-control">
+          <button ref={traceButton} type="button" aria-label="Trace level" aria-keyshortcuts="L" aria-pressed={traceVisible}
+            title="Trace level · L" disabled={target === null} onClick={openTrace}>Trace level <kbd aria-hidden="true">L</kbd></button>
+          <span className="flow-lab-trace-hint">{target === null ? 'Pin a Tape price or Depth row.' : traceVisible ? 'L returns to events.' : 'L opens the level trace.'}</span>
         </div>
         <label>Interval <select aria-label="Flow interval" value={seconds} onChange={event => setSeconds(Number(event.target.value))}>
           <option value="5">5s</option><option value="10">10s</option><option value="15">15s</option><option value="30">30s</option>
@@ -324,7 +436,7 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
           </div>}
           <div className="flow-lab-main">
             <div className="flow-lab-plot" hidden={view !== 'footprint'}>
-              <RetainedPanel active={view === 'footprint'} series={series} seconds={seconds} selectionRevision={selectionRevision}>
+              <RetainedPanel active={view === 'footprint'} series={series} seconds={seconds} selectionRevision={selectionRevision} pin={pin}>
                 {observed.prints > 0 ? <StableFootprint {...plotProps} pin={pin} onTape={onTape} active={view === 'footprint'} /> : <div className="flow-lab-empty" role="region" aria-label="Executed footprint"><h3>No executions in this window</h3><p>The observed source contains no eligible prints in the displayed intervals. This is not evidence of zero market activity.</p>{series.books.length > 0 && <button type="button" onClick={() => changeView('depth')}>View observed depth</button>}</div>}
               </RetainedPanel>
             </div>
@@ -337,8 +449,8 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
               </RetainedPanel>
             </div>
             <div className="flow-lab-plot" hidden={view !== 'depth'}>
-              <RetainedPanel active={view === 'depth'} series={series} seconds={seconds} selectionRevision={selectionRevision}>
-                {series.books.length > 0 ? <StableDepthMap {...plotProps} /> : <div className="flow-lab-empty" role="region" aria-label="Depth history"><h3>No observed depth</h3><p>No eligible depth observations are present in this source window. Executions cannot reconstruct missing liquidity.</p>{observed.prints > 0 && <button type="button" onClick={() => changeView('footprint')}>View executions</button>}</div>}
+              <RetainedPanel active={view === 'depth'} series={series} seconds={seconds} selectionRevision={selectionRevision} target={target}>
+                {series.books.length > 0 ? <StableDepthMap {...plotProps} target={target} onTrace={onTrace} resolveDepth={resolveDepth} /> : <div className="flow-lab-empty" role="region" aria-label="Depth history"><h3>No observed depth</h3><p>No eligible depth observations are present in this source window. Executions cannot reconstruct missing liquidity.</p>{observed.prints > 0 && <button type="button" onClick={() => changeView('footprint')}>View executions</button>}</div>}
               </RetainedPanel>
             </div>
           </div>
@@ -349,7 +461,18 @@ export function FlowLab({ series, onSeek }: { series: Series; onSeek?: (ns: bigi
           </div>
         </div>
         <div className="flow-lab-investigation" hidden={!showInvestigation}>
-          <RetainedPanel active={showInvestigation} series={series} seconds={seconds} selectionRevision={selectionRevision}><StableInvestigation {...plotProps} onSeek={onSeek ? seek : undefined} /></RetainedPanel>
+          <div className="flow-lab-events" hidden={traceActive}>
+            <RetainedPanel active={showInvestigation && !traceActive} series={series} seconds={seconds} selectionRevision={selectionRevision}><StableInvestigation {...plotProps} onSeek={onSeek ? seek : undefined} /></RetainedPanel>
+          </div>
+          <div ref={traceRail} className="flow-lab-level" tabIndex={-1} aria-label="Level trace panel" hidden={!traceActive}
+            onFocusCapture={() => { railHadFocus.current = true; }}
+            onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) railHadFocus.current = false; }}>
+            {traceActive && target !== null && <RetainedPanel active={traceVisible} series={series} seconds={seconds} selectionRevision={selectionRevision} target={target}>
+              <Suspense fallback={<div className="flow-lab-trace-loading" role="status">Loading level investigation…</div>}>
+                <LazyLevelTracePanel key={targetKey} series={series} target={target} onClose={closeTrace} resolveDepth={resolveDepth} />
+              </Suspense>
+            </RetainedPanel>}
+          </div>
         </div>
       </div>
     </section>
