@@ -18,6 +18,7 @@ type Props = {
 };
 type View = 'prices' | 'prints';
 const PAGE_SIZE = 25;
+const printCount = (count: number) => `${count} ${count === 1 ? 'print' : 'prints'}`;
 
 function sides(prints: readonly Print[]): string {
   let buy = false, sell = false, unknown = false;
@@ -187,7 +188,7 @@ export function TapeDetail({ series, bin, group, pin, onPin, onSeek }: Props) {
         </span>
         {onSeek && <button type="button" className="tape-detail-jump" onClick={() => { onPin(activePin ?? { t: group.t }); onSeek(group.t); }}>Jump to group</button>}
       </div>
-      <div className="tape-detail-totals"><span>Executed group</span><strong>{group.volume} <small>{unit}</small></strong><span>{group.prints.length} prints</span><span>{metrics.side}</span></div>
+      <div className="tape-detail-totals"><span>Executed group</span><strong>{group.volume} <small>{unit}</small></strong><span>{printCount(group.prints.length)}</span><span>{metrics.side}</span></div>
       <div className="tape-detail-facts"><span>Max print <b>{group.max}</b> {unit}</span><span><b>{tapeShare(group.volume, bin.volume)}</b> of interval size · {native ? 'Admission frontier' : 'Source UTC'}</span></div>
     </header>
 
@@ -208,7 +209,7 @@ export function TapeDetail({ series, bin, group, pin, onPin, onSeek }: Props) {
           const countPeak = level.prints.length === metrics.maxCount;
           return <li key={`${scope}:${level.price}`}>
             <button type="button" className="tape-detail-price-grid" data-detail-index={offset + index} aria-pressed={selected}
-              aria-label={`Pin price ${level.price}, ${level.volume} ${unit}, ${level.prints.length} prints, ${side}${volumePeak ? `, most executed volume${metrics.volumeLeaders > 1 ? ' (tie)' : ''}` : ''}${countPeak ? `, most prints${metrics.countLeaders > 1 ? ' (tie)' : ''}` : ''}`}
+              aria-label={`Pin price ${level.price}, ${level.volume} ${unit}, ${printCount(level.prints.length)}, ${side}${volumePeak ? `, most executed volume${metrics.volumeLeaders > 1 ? ' (tie)' : ''}` : ''}${countPeak ? `, most prints${metrics.countLeaders > 1 ? ' (tie)' : ''}` : ''}`}
               onClick={() => onPin({ t: group.t, price: level.price })} onKeyDown={event => navigate(event, offset + index)}
               onFocus={() => { rowFocused.current = true; }} onBlur={event => { if (event.relatedTarget) rowFocused.current = false; }}>
               <span className="tape-detail-price"><span className="tape-detail-pin-mark" aria-hidden="true">{selected ? '◆' : ''}</span>{level.price}</span>

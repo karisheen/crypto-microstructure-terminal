@@ -12,6 +12,7 @@ import './level-trace.css';
 const PRINT_PAGE = 25;
 const TRAIL_LIMIT = 48;
 const missing = 'Unavailable';
+const orderCount = (count: number) => `${count} ${count === 1 ? 'order' : 'orders'}`;
 
 function clock(series: Series, t: bigint): string {
   if (series.basis === 'mono') return timeLabel(series, t);
@@ -57,7 +58,7 @@ function BookObservation({ series, point, trace, anchor, label }: {
       <div className="level-trace-observation-value">
         {nativePrint && <small>Exact {trace.side} size</small>}
         <b>{size(point.size, unit)}</b>
-        <span>{pointStatus(point, trace.side, unit)}{!nativePrint && ` · ${point.orders === null ? 'Orders unavailable' : `${point.orders} orders`}`}</span>
+        <span>{pointStatus(point, trace.side, unit)}{!nativePrint && ` · ${point.orders === null ? 'Orders unavailable' : orderCount(point.orders)}`}</span>
       </div>
       <div className="level-trace-age">{(series.basis === 'mono' || point.book.observed !== point.book.t) && <>Source observation {sampleClock(series, point.book.observed, anchor)} · </>}age at {label === 'Earlier sample' ? 'selected event' : 'exclusive cutoff'} {observedAge(point.book, anchor)}</div>
     </> : <div className="level-trace-muted">Missing size is not zero.</div>}
@@ -99,7 +100,7 @@ function PrintLedger({ series, prints, title }: { series: Series; prints: readon
   const current = Math.min(page, pages - 1);
   const first = current * PRINT_PAGE;
   return <details className="level-trace-disclosure">
-    <summary>{title} · {prints.length} prints</summary>
+    <summary>{title} · {prints.length} {prints.length === 1 ? 'print' : 'prints'}</summary>
     <div className="level-trace-table-scroll" role="region" tabIndex={0} aria-label={title}>
       <table><thead><tr><th scope="col">{series.basis === 'mono' ? 'Admission time' : 'Source UTC'}</th>{series.basis === 'mono' && <th scope="col">Original receipt · monotonic ns</th>}<th scope="col">Side</th><th scope="col">Price ({series.quote})</th><th scope="col">Size ({series.base ?? 'base'})</th></tr></thead>
         <tbody>{prints.slice(first, first + PRINT_PAGE).map((print, index) => <tr key={first + index}>
@@ -124,7 +125,7 @@ function SampleTrail({ series, trace }: { series: Series; trace: LevelTrace }) {
       <th scope="col">Sample / observation</th><th scope="col">{trace.grouped ? 'Bin' : 'Exact'} {trace.side} size ({unit})</th><th scope="col">{series.step === null ? 'Status / touch' : 'Bin status'}</th>
     </tr></thead><tbody>{points.map((point, index) => <tr key={`${point.book.ref}:${point.book.t}:${index}`}>
       <td>{clock(series, point.book.t)}<br/><small>Observed {clock(series, point.book.observed)} · age to cutoff {observedAge(point.book, series.end)}</small></td>
-      <td>{point.size ?? missing}{point.orders !== null && <small><br/>{point.orders} orders</small>}</td>
+      <td>{point.size ?? missing}{point.orders !== null && <small><br/>{orderCount(point.orders)}</small>}</td>
       <td>{pointStatus(point, trace.side, unit)}{series.step === null && <small><br/>Bid {point.bestBid ?? missing} / ask {point.bestAsk ?? missing}
         {point.spread !== null && <> · spread {point.spread} {series.quote}</>}
         {point.touchImbalance !== null && <> · touch imbalance {point.touchImbalance}</>}</small>}</td>
