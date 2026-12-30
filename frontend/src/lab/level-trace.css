@@ -97,6 +97,11 @@
   .flow-lab .level-trace-controls select { max-width: none; }
   .flow-lab .level-trace-math > div { flex-wrap: wrap; }
 }
+@container flow-lab (max-width: 780px) {
+  .flow-lab .level-trace { height: auto; overflow: visible; }
+  .flow-lab .level-trace-anchor { position: static; }
+  .flow-lab .level-trace-table-scroll { max-height: none; overflow: visible; }
+}
 @media (forced-colors: active) {
   .flow-lab .level-trace button[aria-pressed='true'] { outline: 1px solid Highlight; }
 }

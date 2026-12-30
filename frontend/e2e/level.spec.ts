@@ -263,6 +263,206 @@ test('keyboard return, grouping, and responsive rail preserve a deliberate exact
   await finish();
 });
 
+test.describe('mobile exact-price lesson containment', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('B stays on the real UTC clock while both synthetic paths can be inspected without document drift', async ({ display }) => {
+    const { page, root, lab, clock, tape, detail, finish } = await historical(display.page, display.api);
+    const workspace = lab.locator('.flow-lab-workspace');
+    expect(page.viewportSize()).toEqual({ width: 390, height: 844 });
+
+    const stableDocument = async () => {
+      await expect.poll(() => page.evaluate(() => ({
+        vertical: document.documentElement.scrollHeight <= document.documentElement.clientHeight + 1,
+        horizontal: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+        x: window.scrollX,
+        y: window.scrollY,
+      }))).toEqual({ vertical: true, horizontal: true, x: 0, y: 0 });
+      for (const surface of [root, lab, workspace]) {
+        expect(await surface.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+      }
+      await expect(clock).toHaveValue(String(initial));
+      await expect(root.getByTestId('study-playhead')).toHaveText('04:09:31.000');
+    };
+    // Inspect the actual center, not merely DOM visibility or an intersection
+    // with the viewport. Ancestor clipping and an obscuring sticky header count.
+    const center = (target: Locator) => target.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      let left = 0, right = window.innerWidth, top = 0, bottom = window.innerHeight;
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        const style = getComputedStyle(parent), bounds = parent.getBoundingClientRect();
+        if (/auto|scroll|hidden|clip/.test(style.overflowX)) {
+          left = Math.max(left, bounds.left + parent.clientLeft);
+          right = Math.min(right, bounds.left + parent.clientLeft + parent.clientWidth);
+        }
+        if (/auto|scroll|hidden|clip/.test(style.overflowY)) {
+          top = Math.max(top, bounds.top + parent.clientTop);
+          bottom = Math.min(bottom, bounds.top + parent.clientTop + parent.clientHeight);
+        }
+      }
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      return {
+        x, y,
+        visible: rect.width > 0 && rect.height > 0
+          && rect.left >= left - 1 && rect.right <= right + 1
+          && rect.top >= top - 1 && rect.bottom <= bottom + 1
+          && element.contains(document.elementFromPoint(x, y)),
+      };
+    });
+    const visibleCenter = async (target: Locator) => {
+      await expect(target).toBeVisible();
+      await expect.poll(async () => (await center(target)).visible, { message: `Visible, unobscured center: ${target}` }).toBe(true);
+      return center(target);
+    };
+    const reveal = async (target: Locator) => {
+      await expect(target).toBeVisible();
+      for (let gesture = 0; gesture < 16; gesture++) {
+        const point = await center(target);
+        if (point.visible) return point;
+        // Wheel on the visible ledger itself, not on the scrollbar or border.
+        const surface = await workspace.evaluate(element => {
+          const rect = element.getBoundingClientRect();
+          const x = rect.left + rect.width / 2, y = (rect.top + rect.bottom) / 2;
+          return { x, y, top: element.scrollTop, hit: !!document.elementFromPoint(x, y)?.closest('.level-trace') };
+        });
+        expect(surface.hit).toBe(true);
+        await page.mouse.move(surface.x, surface.y);
+        await page.mouse.wheel(0, Math.max(-320, Math.min(320, point.y - surface.y)));
+        await expect.poll(() => workspace.evaluate(element => element.scrollTop)).not.toBe(surface.top);
+        await stableDocument();
+      }
+      return visibleCenter(target);
+    };
+    const click = async (target: Locator) => {
+      const point = await reveal(target);
+      await page.mouse.click(point.x, point.y);
+      await stableDocument();
+    };
+
+    await stableDocument(); // Includes the collapsed timeline help before drilling.
+    await visibleCenter(lab.locator('.flow-lab-source'));
+    await expect(lab.locator('.flow-lab-source')).toContainText('Reservoir extract · Hydromancer B.V.');
+    await visibleCenter(lab.locator('.flow-lab-clock'));
+    await expect(lab.locator('.flow-lab-clock')).toHaveText('Source UTC');
+    const panel = await pinB(lab, tape, detail);
+    await stableDocument();
+    await visibleCenter(panel.locator('.level-trace-identity'));
+    await expect(panel.locator('.level-trace-identity')).toContainText('64922 USDT');
+    await expect(panel.locator('.level-trace-identity')).toContainText('2026-11-17 04:08:40.612 UTC');
+    await expect(panel.locator('.level-trace-identity')).toContainText('Reservoir · Source UTC');
+    await click(panel.getByRole('button', { name: 'Between samples', exact: true }));
+    await expect(panel.getByRole('button', { name: 'Between samples', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    const narrow = panel.getByRole('region', { name: 'At timestamp · exact price', exact: true });
+    const wider = panel.getByRole('region', { name: 'Between samples · same exact price', exact: true });
+    await reveal(narrow);
+    await expect(quantity(narrow, 'Sell')).toHaveText('1.23817 BTC');
+    await reveal(wider);
+    await expect(quantity(wider, 'Sell')).toHaveText('1.24736 BTC');
+    for (const [label, time, amount] of [
+      ['Earlier sample', '04:08:00.021', '2.0026 BTC'],
+      ['Later sample', '04:09:00.005', '1.1048 BTC'],
+    ] as const) {
+      const observation = panel.locator('.level-trace-observation').filter({ hasText: label });
+      await reveal(observation);
+      await expect(observation).toContainText(time);
+      await expect(observation).toContainText(amount);
+    }
+
+    const toggle = panel.getByRole('button', { name: 'Compare synthetic paths', exact: true });
+    await click(toggle);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const lesson = panel.getByRole('region', { name: 'Synthetic order book paths', exact: true });
+    const source = lesson.locator('.flow-lesson-source');
+    await reveal(source);
+    await expect(source).toContainText('Authored synthetic exercise');
+    await expect(source).toContainText('arbitrary price units and lots · local +seconds');
+    await expect(source).toContainText('Not market data or the current replay clock.');
+    const first = lesson.getByRole('region', { name: 'Synthetic trace 1', exact: true });
+    const second = lesson.getByRole('region', { name: 'Synthetic trace 2', exact: true });
+    const firstRows = first.getByRole('list', { name: 'Dated observations', exact: true });
+    const secondRows = second.getByRole('list', { name: 'Dated observations', exact: true });
+    const samples = lesson.getByRole('button', { name: 'Samples only', exact: true });
+    const dense = lesson.getByRole('button', { name: 'Dense observations', exact: true });
+    const inspectRows = async (rows: readonly (readonly [string, string, string])[]) => {
+      await expect(firstRows.getByRole('listitem')).toHaveCount(rows.length);
+      await expect(secondRows.getByRole('listitem')).toHaveCount(rows.length);
+      for (const [index, [time, firstBid, secondBid]] of rows.entries()) {
+        const row1 = firstRows.getByRole('listitem').nth(index);
+        const row2 = secondRows.getByRole('listitem').nth(index);
+        await reveal(row1);
+        await visibleCenter(row2);
+        await visibleCenter(lesson.locator('[aria-label="Shared relative time"]').getByText(time, { exact: true }));
+        await expect(row1).toContainText(time);
+        await expect(row2).toContainText(time);
+        await expect(row1).toContainText(firstBid);
+        await expect(row2).toContainText(secondBid);
+      }
+      for (const trace of [first, second]) await reveal(trace.locator('.flow-lesson-explanation'));
+      await stableDocument();
+    };
+    await expect(samples).toHaveAttribute('aria-pressed', 'true');
+    await click(dense);
+    await expect(dense).toHaveAttribute('aria-pressed', 'true');
+    await inspectRows([
+      ['+0.000s', 'bid 100 × 10', 'bid 100 × 10'],
+      ['+1.999s', 'not observed', 'bid 100 × 18'],
+      ['+2.000s', '—', '—'],
+      ['+2.001s', 'bid 100 × 2', 'bid 100 × 10'],
+      ['+3.000s', 'bid 100 × 10', 'not observed'],
+      ['+4.000s', 'bid 100 × 10', 'bid 100 × 10'],
+    ]);
+    await expect(first.locator('.flow-lesson-explanation')).toContainText('100 × 2 after observed sale');
+    await expect(second.locator('.flow-lesson-explanation')).toContainText('100 × 18 before observed sale');
+    // Collapse after inspecting the bottom: this previously moved the outer
+    // document by 573px, leaving the chart hidden above a blank footer tail.
+    await click(samples);
+    await expect(samples).toHaveAttribute('aria-pressed', 'true');
+    await inspectRows([
+      ['+0.000s', 'bid 100 × 10', 'bid 100 × 10'],
+      ['+2.000s', '—', '—'],
+      ['+4.000s', 'bid 100 × 10', 'bid 100 × 10'],
+    ]);
+    await expect(firstRows).toHaveText(await secondRows.innerText(), { useInnerText: true });
+    await expect(first.locator('.flow-lesson-explanation')).toHaveText(await second.locator('.flow-lesson-explanation').innerText());
+
+    const returnToBest = lesson.getByRole('button', { name: 'Return to best', exact: true });
+    await click(returnToBest);
+    await expect(returnToBest).toHaveAttribute('aria-pressed', 'true');
+    await expect(samples).toHaveAttribute('aria-pressed', 'true');
+    await click(dense);
+    await inspectRows([
+      ['+0.000s', 'bid 100 × 10', 'bid 100 × 10'],
+      ['+1.000s', 'bid 100 × 10', 'bid 99 × 7'],
+      ['+2.000s', 'bid 100 × 10', 'bid 101 × 4'],
+      ['+3.000s', 'bid 100 × 10', 'bid 100 × 10'],
+      ['+4.000s', 'bid 100 × 10', 'bid 100 × 10'],
+    ]);
+    for (const trace of [first, second]) await reveal(trace.locator('.flow-lesson-ofi'));
+    await expect(first.locator('.flow-lesson-ofi')).not.toHaveText(await second.locator('.flow-lesson-ofi').innerText());
+    await click(samples);
+    await expect(first.locator('.flow-lesson-ofi')).toHaveCount(0);
+    await expect(second.locator('.flow-lesson-ofi')).toHaveCount(0);
+    await click(toggle);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(lesson).toHaveCount(0);
+    await reveal(panel.locator('.level-trace-identity'));
+    await expect(panel.locator('.level-trace-identity')).toContainText('64922 USDT');
+    await expect(panel.locator('.level-trace-identity')).toContainText('2026-11-17 04:08:40.612 UTC');
+    await click(panel.getByRole('button', { name: 'Back to events', exact: true }));
+    await expect(panel).toHaveCount(0);
+    const investigation = lab.getByRole('complementary', { name: 'Event investigation', exact: true });
+    await expect(investigation).toBeVisible();
+    await expect(selection(lab)).toContainText('04:08:40–04:08:50');
+    await expect(event(lab)).toHaveAttribute('aria-pressed', 'true');
+    await event(lab).scrollIntoViewIfNeeded();
+    await visibleCenter(event(lab));
+    await visibleCenter(lab.locator('.flow-lab-clock'));
+    await expect(lab.locator('.flow-lab-clock')).toHaveText('Source UTC');
+    await stableDocument();
+    await finish();
+  });
+});
+
 test('rewind and market change retire incompatible evidence; an actual depth-row control opens its own target', async ({ display }) => {
   const { root, lab, tape, detail, finish } = await historical(display.page, display.api);
   const panel = await pinB(lab, tape, detail);
