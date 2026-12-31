@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import type { Instrument, PlotTrade, Reference, Source, VisualColumn, VisualGrid } from './api.ts';
 import type { StudyMarket } from './history/study-model.ts';
-import { STUDY_END_MS, STUDY_START_MS, studyAt } from './history/study-model.ts';
+import { STUDY_END_MS, STUDY_START_MS, parseStudy, studyAt } from './history/study-model.ts';
 import { nativeSeries, studySeries } from './lab/sources.ts';
 import { analyze } from './lab/model.ts';
+import { traceLevel } from './lab/level-model.ts';
+import { explainEvent } from './lab/event-explanation.ts';
 
 // Controlled slices authored for adapter behavior, not native recording receipts.
 const origin = 9007199254740993000000000n;
@@ -98,10 +101,30 @@ test('Reservoir keeps all five real snapshots sparse without filling the cursor 
   assert.deepEqual(first.books.map(book => book.t), [BigInt(STUDY_START_MS) * 1_000_000n]);
   assert.deepEqual(all.books.map(book => book.t), [0, 1000, 2000, 3000, 4000].map(offset => BigInt(STUDY_START_MS + offset) * 1_000_000n));
   assert.ok(all.books.every(book => book.observed === book.t));
-  assert.deepEqual(all.books[0]!.bids, [['99.1234567890123456789', '0.000000000000000001']]);
+  assert.deepEqual(all.books[0]!.bids, [['99.1234567890123456789', '0.000000000000000001', 1]]);
+  assert.deepEqual(all.books[0]!.asks, [['100', '3', 2]]);
+  assert.strictEqual(all.books[0]!.bids, value.books[0]![2]);
+  assert.strictEqual(all.books[0]!.bids[0], value.books[0]![2][0]);
+  assert.strictEqual(all.books[0]!.asks, value.books[0]![3]);
   assert.equal(all.key, first.key);
   assert.deepEqual(studySeries(studyAt(value, STUDY_START_MS + 999)), first);
   assert.deepEqual(studySeries({ ...studyAt(value, STUDY_START_MS + 999), book: null }).books, []);
+});
+
+test('Reservoir retains changing BTC 64922 order counts only after each sampled book is admitted', () => {
+  const study = parseStudy(readFileSync(new URL('./history/reservoir.json', import.meta.url), 'utf8'));
+  const market = study.markets.find(market => market.symbol === 'BTC')!;
+  const before = studySeries(studyAt(market, Date.UTC(2026, 10, 17, 4, 9, 0, 4)));
+  const after = studySeries(studyAt(market, Date.UTC(2026, 10, 17, 4, 9, 0, 5)));
+  const firstBid = before.books.at(-1)!.bids.find(([price]) => price === '64922');
+  const secondBid = after.books.at(-1)!.bids.find(([price]) => price === '64922');
+  assert.equal(before.books.length, 3);
+  assert.equal(before.books.at(-1)!.t, BigInt(Date.UTC(2026, 10, 17, 4, 8, 0, 21)) * 1_000_000n);
+  assert.deepEqual(firstBid, ['64922', '2.0026', 5]);
+  assert.equal(before.books.some(book => book.t === BigInt(Date.UTC(2026, 10, 17, 4, 9, 0, 5)) * 1_000_000n), false);
+  assert.equal(after.books.length, before.books.length + 1);
+  assert.deepEqual(secondBid, ['64922', '1.1048', 6]);
+  assert.strictEqual(secondBid, market.books.find(([at]) => at === Date.UTC(2026, 10, 17, 4, 9, 0, 5))![2][0]);
 });
 
 test('Reservoir future suffix changes cannot affect results, keys or warnings before the cursor', () => {
@@ -148,6 +171,8 @@ test('native lower-edge cells preserve exact base amounts, measured zeros and ob
   assert.deepEqual(series.books[0]!.asks, [
     ['9007199254740993.00000001', '2'], ['9007199254740993.00000002', '9007199254740993.000000000000000001'],
   ]);
+  assert.ok(series.books.every(book => book.bids.every(row => row.length === 2 && row[2] === undefined)
+    && book.asks.every(row => row.length === 2 && row[2] === undefined)));
   assert.equal(series.books[0]!.segment, series.books[1]!.segment);
   assert.deepEqual(series.books[0]!.grid, {
     low: '9007199254740993.00000001', high: '9007199254740993.00000003',
@@ -157,6 +182,94 @@ test('native lower-edge cells preserve exact base amounts, measured zeros and ob
   assert.equal(series.prints[0]!.gridSegment, 'segment-a');
   assert.notEqual(series.prints[0]!.segment, '');
   assert.match(series.warnings.join(' '), /Partial native depth.*unknown, not zero/);
+});
+
+function asymmetricDepth(first: VisualColumn['cells'] = [[null, '0'], ['7', null], [null, null]]) {
+  return adapt(grid({
+    rows: 3, price_min: '99', price_step: '3', prices: ['99', '102', '105'],
+    columns: [
+      column(10, { cells: first }),
+      column(20, { cells: [['0', null], [null, '7'], ['0', '7']] }),
+    ],
+    trades: ['99.00', '100.25', '102', '104.99', '105', '107', '108'].map((price, index) =>
+      trade(11 + index, { price, base_quantity: String(index + 1) })),
+  }));
+}
+
+test('native exact prints use only the requested side of the containing half-open bin at each endpoint', () => {
+  const series = asymmetricDepth();
+  const missing = 'bin unavailable', present = 'price bin';
+  // Expected [before, after] for each side, independent of the print's aggressor.
+  for (const [price, bid, ask] of [
+    ['99.00', [missing, present], [present, missing]],
+    ['100.25', [missing, present], [present, missing]],
+    ['102', [present, missing], [missing, present]],
+    ['104.99', [present, missing], [missing, present]],
+    ['105', [missing, present], [missing, present]],
+    ['107', [missing, present], [missing, present]],
+    ['108', [missing, missing], [missing, missing]],
+  ] as const) {
+    const print = series.prints.find(row => row.price === price)!;
+    for (const side of ['bid', 'ask'] as const) {
+      const result = traceLevel(series, { kind: 'print', price, t: print.t }, side);
+      assert.ok(result);
+      assert.deepEqual([result.before?.status, result.after?.status], side === 'bid' ? bid : ask, `${side} at ${price}`);
+      assert.deepEqual([result.before?.size, result.after?.size, result.change, result.residual], [null, null, null, null]);
+      assert.deepEqual([result.grouped, result.high, result.narrow.prints, result.wider.prints], [false, null, [print], [print]]);
+    }
+  }
+});
+
+function assertMissingBin(observed: string, side: 'bid' | 'ask') {
+  const requested = new RegExp(`\\b${side}\\b`, 'i');
+  const missing = /\b(?:unavailable|absent|unknown|missing|unobserved|unreported|uncovered|no|not (?:report|observe|cover|available)\w*)\b/i;
+  assert.ok(observed.split(/[.!?]\s+/).some(fact =>
+    requested.test(fact) && /\bbin\b/i.test(fact) && missing.test(fact)), `Expected missing ${side} bin in: ${observed}`);
+}
+
+test('native print explanations distinguish missing side coverage from an observed opposite bin', () => {
+  const series = asymmetricDepth();
+  const zeros = asymmetricDepth([['0', '0'], ['7', '0'], [null, null]]);
+  for (const [price, side, other] of [['100.25', 'bid', 'ask'], ['104.99', 'ask', 'bid']] as const) {
+    const print = series.prints.find(row => row.price === price)!;
+    const pin = { kind: 'print', price, t: print.t } as const;
+    const absent = traceLevel(series, pin, side)!;
+    const present = traceLevel(series, pin, other)!;
+    const narrow = explainEvent(absent, false, 'BTC');
+    const zero = traceLevel(zeros, pin, side)!;
+    assert.deepEqual([zero.before?.status, zero.before?.size, zero.change, zero.residual], ['price bin', null, null, null]);
+    const known = explainEvent(zero, false, 'BTC').observed;
+    assert.match(known, new RegExp(`\\b${side}\\b`, 'i'));
+    assert.match(known, /\bbin\b/i);
+    assert.notEqual(known, narrow.observed, `measured zero and missing ${side} must read differently`);
+    assertMissingBin(narrow.observed, side);
+    assertMissingBin(explainEvent(absent, true, 'BTC').observed, side);
+    assertMissingBin(explainEvent(present, true, 'BTC').observed, other);
+    assert.deepEqual(narrow, explainEvent(traceLevel({ ...series, end: origin + 18n }, pin, side)!, false, 'BTC'));
+    assert.doesNotMatch(narrow.observed, /\b(?:best (?:bid|ask)|residual|displayed change)\b/i);
+  }
+});
+
+test('native book pins retain zero and positive bin quantities without borrowing opposite-side coverage', () => {
+  const series = asymmetricDepth();
+  const last = series.books[1]!;
+  for (const [price, high, side, other, size, volume] of [
+    ['99', '102', 'bid', 'ask', '0', '3'],
+    ['102', '105', 'ask', 'bid', '7', '7'],
+  ] as const) {
+    const pin = { kind: 'book', t: last.t, ref: last.ref, price, side } as const;
+    assert.equal(traceLevel(series, { ...pin, side: other }, other), null);
+    for (const requested of [side, other]) {
+      const result = traceLevel(series, pin, requested);
+      assert.ok(result);
+      assert.deepEqual([result.grouped, result.high, result.wider.volume], [true, high, volume]);
+      const [absent, present] = requested === side ? [result.before, result.after] : [result.after, result.before];
+      assert.deepEqual([absent?.status, absent?.size, absent?.opposite], ['bin unavailable', null, size]);
+      assert.deepEqual([present?.status, present?.size, present?.opposite], ['price bin', size, null]);
+      assert.deepEqual([result.change, result.residual], [null, null]);
+      assertMissingBin(explainEvent(result, false, 'BTC').observed, requested);
+    }
+  }
 });
 
 test('native trade history is independent of retained depth and receive-label bounds, with exclusive ends', () => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DepthMap } from './lab/DepthMap.tsx';
-import { depthColumnWindow, depthGeometry, depthMapModel, depthPriceLabel, depthPricePosition, depthRebound, depthScope, depthSelectionBin, depthStackInspection, moveDepthSelection, priorDepthSample } from './lab/depth-model.ts';
+import { depthColumnWindow, depthGeometry, depthMapModel, depthPriceLabel, depthPricePosition, depthRebound, depthScope, depthSelectionBin, depthStackInspection, makeDepthProjection, moveDepthSelection, priorDepthSample } from './lab/depth-model.ts';
 import type { Bin, Depth, Series } from './lab/model';
 
 const second = 1_000_000_000n;
@@ -91,6 +91,63 @@ test('selection outside coverage does not borrow depth; flow and depth segment i
   assert.equal(priorDepthSample(model, input, bin(30, 40)), -1);
   assert.equal(priorDepthSample(model, input, bin(20, 30, 'print-scope-not-depth-run')), 1);
   assert.equal(priorDepthSample(model, input, bin(10, 20, null)), 0);
+});
+
+test('depth projection keeps its owner but recomputes rewinds and changed endpoints', () => {
+  const input = series([book(1, '10'), book(11, '4'), book(21, '8')], { end: 20n * second });
+  const resolve = makeDepthProjection(input);
+  const owned = resolve(input);
+  assert.strictEqual(resolve(input), owned);
+  assert.deepEqual(owned.samples.map(sample => sample.book.ref), ['block-1', 'block-11']);
+
+  const rewind = { ...input, end: 10n * second };
+  const earlier = resolve(rewind);
+  assert.notStrictEqual(earlier, owned);
+  assert.deepEqual(earlier.samples.map(sample => sample.book.ref), ['block-1']);
+  assert.notStrictEqual(resolve(rewind), earlier);
+
+  const extended = resolve({ ...input, end: 30n * second });
+  assert.notStrictEqual(extended, owned);
+  assert.deepEqual(extended.samples.map(sample => sample.book.ref), ['block-1', 'block-11', 'block-21']);
+
+  const changedSuffix = { ...input, books: [...input.books.slice(0, 2), book(21, '999', { bids: [['500', '999']] })] };
+  const samePrefix = resolve(changedSuffix);
+  assert.notStrictEqual(samePrefix, owned);
+  assert.deepEqual(samePrefix.samples.map(sample => [sample.book.ref, sample.bid]), [['block-1', '10'], ['block-11', '4']]);
+  const laterSuffix = resolve({ ...changedSuffix, end: 30n * second });
+  assert.deepEqual(laterSuffix.samples.map(sample => [sample.book.ref, sample.bid]), [
+    ['block-1', '10'], ['block-11', '4'], ['block-21', '999'],
+  ]);
+  assert.equal(laterSuffix.samples[2]?.rows.find(row => row.side === 'bid')?.price, '500');
+  assert.deepEqual(resolve(input).samples.map(sample => [sample.book.ref, sample.bid]), [['block-1', '10'], ['block-11', '4']]);
+});
+
+test('depth projection never shares a same-key lookalike, held book, or another scope', () => {
+  const input = series([book(1, '2', { observed: 9n * second }), book(11, '4')], { start: 10n * second, end: 20n * second });
+  const resolve = makeDepthProjection(input);
+  const owned = resolve(input);
+  assert.deepEqual(owned.samples.map(sample => [sample.book.ref, sample.bid]), [['block-11', '4']]);
+
+  const changed = series([book(1, '3', { observed: 9n * second, bids: [['99', '3']] }),
+    book(11, '17', { bids: [['98', '17']] })], { start: 10n * second, end: 20n * second });
+  assert.equal(changed.key, input.key);
+  assert.equal(changed.books.length, input.books.length);
+  const other = resolve(changed);
+  assert.notStrictEqual(other, owned);
+  assert.deepEqual(other.samples.map(sample => [sample.book.ref, sample.bid, sample.rows.find(row => row.side === 'bid')?.price]),
+    [['block-11', '17', '98']]);
+
+  const held = series(input.books, { end: 10n * second });
+  assert.deepEqual(resolve(held).samples.map(sample => [sample.book.t, sample.book.observed, sample.bid]),
+    [[1n * second, 9n * second, '2']]);
+  const otherScope = series(input.books, { start: 10n * second, end: 20n * second, key: 'unrelated' });
+  assert.notStrictEqual(resolve(otherScope), owned);
+  assert.deepEqual(resolve(otherScope).samples.map(sample => [sample.book.ref, sample.bid]), [['block-11', '4']]);
+
+  const independentOwner = makeDepthProjection(changed);
+  assert.strictEqual(independentOwner(changed), independentOwner(changed));
+  assert.notStrictEqual(independentOwner(changed), other);
+  assert.deepEqual(resolve(input).samples.map(sample => [sample.book.ref, sample.bid]), [['block-11', '4']]);
 });
 
 test('repeated sample navigation remains bounded and reversible', () => {
@@ -306,8 +363,8 @@ test('held native books show receipt age first, sample lag separately, and clipp
   const input = series([book(10, '1', { observed: 6n * second })], { basis: 'mono', step: '1', end: 10_100_000_000n });
   const selected = bin(10, 20);
   const markup = renderToStaticMarkup(createElement(DepthMap, { series: input, bins: [selected], selected, onSelect: () => {} }));
-  assert.match(markup, /Book receipt age <b>4\.100s<\/b>/);
-  assert.match(markup, /Sample lag <b>0\.100s<\/b>/);
+  assert.match(markup, /Book receipt age <b>4\.100s<\/b> · at selected interval cutoff/);
+  assert.match(markup, /Sample lag <b>0\.100s<\/b> · at selected interval cutoff/);
   assert.ok(markup.indexOf('Book receipt age') < markup.indexOf('Sample lag'));
   const inspection = markup.slice(markup.indexOf('aria-label="Selected depth evidence"'));
   const face = inspection.slice(0, inspection.indexOf('<details'));
@@ -320,7 +377,7 @@ test('held native books show receipt age first, sample lag separately, and clipp
   assert.match(markup, /Exclusive cutoff 10100000000 ns/);
   assert.match(markup, /book receipt age 4100000000 ns · sample lag 100000000 ns/);
   const historical = renderToStaticMarkup(createElement(DepthMap, { series: series([book(6, '1')], { end: input.end }), bins: [selected], selected, onSelect: () => {} }));
-  assert.match(historical, /Snapshot age <b>4\.100s<\/b>/);
+  assert.match(historical, /Snapshot age <b>4\.100s<\/b> · at selected interval cutoff · source UTC, not receipt/);
   assert.doesNotMatch(historical, /Book receipt age|Sample lag/);
 });
 

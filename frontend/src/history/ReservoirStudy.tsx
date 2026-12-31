@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { applyTheme, DEFAULT_THEME } from '../orderflow/lib/theme';
 import rawStudy from './reservoir.json?raw';
 import { latestExecution, parseStudy, studyAt } from './study-model';
@@ -8,11 +8,12 @@ import type { StudyBar, StudyMarket } from './study-model';
 import { StudyChart } from './StudyChart';
 import { StudyDepth, StudyTape } from './StudyDepth';
 import { StudyFlow, StudyLiquidity } from './StudyFlow';
-import { LabBoundary } from '../lab/LabBoundary';
+import { LabBoundary, lazyLabPanel } from '../lab/LabBoundary';
 import './study-flow.css';
 import './study.css';
 
-const StudyLab = lazy(() => import('../lab/NativeLab').then(module => ({ default: module.StudyLab })));
+// The market overview must not fetch Flow Lab until requested.
+const StudyLab = lazyLabPanel(() => import('../lab/NativeLab').then(module => module.StudyLab));
 const study = parseStudy(rawStudy);
 const initialMs = Date.UTC(2026, 10, 17, 4, 9, 31);
 const clamp = (time: number) => Math.max(study.startMs, Math.min(study.endMs, time));
@@ -73,7 +74,6 @@ export default function ReservoirStudy() {
   const latestFill = latest?.kind === 'print' ? latest.print : null;
   const touch = view.book;
   const previousExecution = executionTime(market, atMs, -1);
-  const nextExecution = executionTime(market, atMs, 1);
 
   useEffect(() => { applyTheme(DEFAULT_THEME); }, []);
   useLayoutEffect(() => {
@@ -121,7 +121,8 @@ export default function ReservoirStudy() {
   }, []);
 
   const seekFromLab = useCallback((ns: bigint) => {
-    // Investigation supplies closed-bin end - 1ns. Floor, never round into the next bin.
+    // Lab seeks to bin end - 1ns, an exact timestamp group, or the displayed frontier to freeze.
+    // Floor, never round into the next bin or advance beyond the admitted cursor.
     pauseAt(Math.min(cursor.current, Number(ns / 1_000_000n)));
   }, [pauseAt]);
 
@@ -166,7 +167,7 @@ export default function ReservoirStudy() {
         </div>
         <div className="study-execution-controls" role="group" aria-label="Step execution time" title="Pause at the previous or next execution timestamp. All fills tied at the same millisecond are admitted together.">
           <button type="button" aria-label="Previous execution" disabled={previousExecution === null} onClick={() => { if (previousExecution !== null) pauseAt(previousExecution); }}>Previous execution</button>
-          <button type="button" aria-label="Next execution" disabled={nextExecution === null} onClick={() => { if (nextExecution !== null) pauseAt(nextExecution); }}>Next execution</button>
+          <button type="button" aria-label="Next execution" title="Pause at the next execution timestamp, or the extract end if none remains." disabled={atMs === study.endMs} onClick={() => pauseAt(executionTime(market, atMs, 1) ?? study.endMs)}>Next execution</button>
         </div>
         <button ref={flowTrigger} type="button" className="study-lab-toggle" aria-pressed={flowOpen} onClick={() => setFlowOpen(value => !value)}>{flowOpen ? 'Market overview' : 'Flow Lab'}</button>
         <div className="study-timeline"><span>{clock(study.startMs)}</span><input aria-label="Historical time" type="range" min={study.startMs} max={study.endMs} step="1" value={atMs} onChange={event => seek(Number(event.target.value))} onKeyDown={event => {
@@ -197,9 +198,9 @@ export default function ReservoirStudy() {
     </div>
 
     {flowOpen ? <div className="study-lab-host"><LabBoundary key={selected} onDismiss={closeFlow} dismissLabel="Market overview" className="study-lab-loading">
-      <Suspense fallback={<p role="status" className="study-lab-loading">Loading Flow Lab… <button type="button" onClick={closeFlow}>Market overview</button></p>}>
-        <StudyLab view={view} onSeek={seekFromLab} />
-      </Suspense>
+      <StudyLab.Boundary fallback={<p role="status" className="study-lab-loading">Loading Flow Lab… <button type="button" onClick={closeFlow}>Market overview</button></p>}>
+        <StudyLab.Panel view={view} onSeek={seekFromLab} />
+      </StudyLab.Boundary>
     </LabBoundary></div> : <div className="study-workspace">
       <div className="study-chart-cell"><StudyChart view={view} /></div>
       <div className="study-depth-cell"><StudyDepth view={view} /></div>

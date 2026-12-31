@@ -1,8 +1,11 @@
 """Bounded full-scenario synthetic replay, without files or a pretend manifest."""
 
+import asyncio
+from contextlib import closing
 from dataclasses import dataclass, field
+from threading import Event
 from types import MappingProxyType
-from typing import Iterator, Mapping
+from typing import Generator, Iterator, Mapping, cast
 
 from .demo import demo_source
 from .events import RawFrame, SegmentId, StreamId
@@ -38,31 +41,43 @@ class MemoryReplaySource:
         return len(self.batches)
 
     @classmethod
-    def demo(cls, *, duration_seconds: int = 180) -> "MemoryReplaySource":
+    def demo(
+        cls, *, duration_seconds: int = 180, stop: Event | None = None
+    ) -> "MemoryReplaySource":
         source = demo_source(duration_seconds=duration_seconds)
         projection = RecordingProjection(source.streams)
         batches: list[RecordedBatch] = []
         frames: dict[tuple[str, int], RawFrame] = {}
         segments: dict[StreamId, tuple[SegmentId, SourceMode]] = {}
         raw_bytes = 0
-        for item in source.inputs():
-            if isinstance(item, RawFrame):
-                raw_bytes += len(item.payload)
-                if raw_bytes > 64 * 1024 * 1024:
-                    raise ValueError("synthetic source exceeds memory byte budget")
-                frames[(str(item.stream_id), item.ingest_ordinal)] = item
-                segment, mode = segments[item.stream_id]
-                events = projection.process_raw(
-                    item, segment_id=segment, source_mode=mode
-                )
-            else:
-                first = item[0]
-                segments[first.stream_id] = (first.segment_id, first.source_mode)
-                events = projection.apply_batch(RecordedBatch(len(batches) + 1, item))
-            if events:
-                batches.append(RecordedBatch(len(batches) + 1, events))
-                if len(batches) > 100_000:
-                    raise ValueError("synthetic source exceeds delivery budget")
+        inputs = source.inputs()
+        # DemoSource exposes an Iterator, but owns a generator. Close it on the
+        # producing thread even if shutdown arrives while fetching an input.
+        with closing(cast(Generator, inputs)):
+            for item in inputs:
+                if stop is not None and stop.is_set():
+                    raise asyncio.CancelledError
+                if isinstance(item, RawFrame):
+                    raw_bytes += len(item.payload)
+                    if raw_bytes > 64 * 1024 * 1024:
+                        raise ValueError("synthetic source exceeds memory byte budget")
+                    frames[(str(item.stream_id), item.ingest_ordinal)] = item
+                    segment, mode = segments[item.stream_id]
+                    events = projection.process_raw(
+                        item, segment_id=segment, source_mode=mode
+                    )
+                else:
+                    first = item[0]
+                    segments[first.stream_id] = (first.segment_id, first.source_mode)
+                    events = projection.apply_batch(
+                        RecordedBatch(len(batches) + 1, item)
+                    )
+                if events:
+                    batches.append(RecordedBatch(len(batches) + 1, events))
+                    if len(batches) > 100_000:
+                        raise ValueError("synthetic source exceeds delivery budget")
+        if stop is not None and stop.is_set():
+            raise asyncio.CancelledError
         result = cls(
             ReplaySourceDescriptor(
                 source.session_id,

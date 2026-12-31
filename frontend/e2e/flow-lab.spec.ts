@@ -945,6 +945,65 @@ test('native BTC perpetual Flow Lab is a painted local snapshot with modal keybo
     .not.toBe(before.frame_id);
   await expect(lab).toHaveText(snapshot, { useInnerText: true });
   await expect(dialog).toHaveAttribute('data-view-id', painted!);
+
+  // Inspect the same painted receipt through Tape, without adding a clock or
+  // requiring this real, bounded native window to contain executions.
+  const selectedEvidence = lab.getByRole('region', { name: 'Selected interval evidence', exact: true });
+  const nativePrints = Number(await evidenceValue(selectedEvidence, 'Prints').innerText());
+  await lab.getByRole('button', { name: 'Tape', exact: true }).click();
+  const tape = lab.getByRole('region', { name: 'Execution tape', exact: true });
+  await expect(tape).toBeVisible();
+  await expect(dialog.getByText('Frozen inspection only', { exact: true })).toBeVisible();
+  await expect(lab.getByText('Elapsed · admission frontier', { exact: true })).toBeVisible();
+  await expect(lab.getByRole('button', { name: /^(?:Jump to interval|Jump to group|Follow tape|Freeze replay)$/ })).toHaveCount(0);
+  const timestampEvidence = tape.getByRole('region', { name: 'Timestamp evidence', exact: true });
+  const groups = tape.getByRole('button', { name: /^Inspect group / });
+  if (nativePrints > 0) {
+    await expect(groups.first()).toBeVisible();
+    await expect(timestampEvidence).toBeVisible();
+    await timestampEvidence.getByRole('button', { name: 'All group prints', exact: true }).click();
+    const constituents = timestampEvidence.locator('li').filter({
+      has: page.getByRole('button', { name: /^Select constituent \d+/ }),
+    });
+    await expect(constituents.first()).toBeVisible();
+    const count = await constituents.count();
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThanOrEqual(nativePrints);
+    let groupFrontier: string | null = null;
+    for (let index = 0; index < count; index++) {
+      const constituent = constituents.nth(index);
+      const receipt = await constituent.getByText('Original Receipt (monotonic ns)', { exact: true })
+        .locator('+ dd').innerText();
+      const frontier = await constituent.getByText('Admission Frontier (monotonic ns)', { exact: true })
+        .locator('+ dd').innerText();
+      expect(receipt).toMatch(/^\d+$/);
+      expect(frontier).toMatch(/^\d+$/);
+      // Late receipts may share a frontier; equality is allowed, not required.
+      expect(BigInt(receipt)).toBeLessThanOrEqual(BigInt(frontier));
+      if (groupFrontier === null) groupFrontier = frontier;
+      else expect(frontier).toBe(groupFrontier);
+    }
+  } else {
+    await expect(groups).toHaveCount(0);
+    await expect(timestampEvidence).toHaveCount(0);
+  }
+  const tapeSnapshot = await tape.innerText();
+  const duringTape = await json<Frame>(api, `/api/v1/sessions/${selected.session_id}`);
+  await expect.poll(async () => (await json<Frame>(api, `/api/v1/sessions/${selected.session_id}`)).frame_id)
+    .not.toBe(duringTape.frame_id);
+  await expect(tape).toHaveText(tapeSnapshot, { useInnerText: true });
+  await expect(dialog).toHaveAttribute('data-view-id', painted!);
+  await expect(dialog).toHaveAttribute('data-generation', selected.generation);
+  await expect(chart).toHaveAttribute('data-painted-view-id', painted!);
+  expect(mutations).toEqual([]);
+  expect(sockets).toEqual([]);
+  // No pin or interval change: the original snapshot and modal-return checks
+  // below still exercise the same footprint interface and selected interval.
+  await lab.getByRole('button', { name: 'Footprint', exact: true }).click();
+  await expect(tape).toBeHidden();
+  await expect(lab.getByRole('region', { name: 'Executed footprint', exact: true })).toBeVisible();
+  await expect(lab).toHaveText(snapshot, { useInnerText: true });
+
   const close = dialog.getByRole('button', { name: 'Close Flow Lab', exact: true });
   await close.focus();
   await page.keyboard.press('/');

@@ -1,0 +1,106 @@
+.flow-lab .level-trace {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: 12px/1.4 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.flow-lab .level-trace :is(button, select) {
+  min-height: 28px;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--bg-panel-alt);
+  color: var(--text-primary);
+  font: inherit;
+}
+.flow-lab .level-trace button:hover:not(:disabled),
+.flow-lab .level-trace select:hover { background: var(--bg-hover); }
+.flow-lab .level-trace button[aria-pressed='true'] { color: var(--accent); border-color: var(--accent); background: var(--bg-active); }
+.flow-lab .level-trace :is(button, select, summary, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.flow-lab .level-trace h2 { margin: 1px 0; font: 650 22px/1.12 var(--font-mono); overflow-wrap: anywhere; }
+.flow-lab .level-trace h2 small { font: 500 12px var(--font-ui); color: var(--text-secondary); }
+.flow-lab .level-trace p { margin: 4px 0; }
+.flow-lab .level-trace .level-trace-muted { color: var(--text-secondary); font-size: 11px; overflow-wrap: anywhere; }
+.flow-lab .level-trace-anchor { position: sticky; top: 0; z-index: 3; background: var(--bg-panel); border-bottom: 1px solid var(--border); }
+.flow-lab .level-trace-top { display: flex; justify-content: space-between; align-items: center; gap: 7px; padding: 4px 9px 0; color: var(--text-secondary); font-size: 11px; }
+.flow-lab .level-trace-top button { flex: none; }
+.flow-lab .level-trace-identity { padding: 0 9px 4px; }
+.flow-lab .level-trace-identity > p:first-of-type { font: 11px/1.25 var(--font-mono); }
+.flow-lab .level-trace-identity .level-trace-muted { margin: 1px 0; }
+.flow-lab .level-trace-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; padding: 4px 9px; border-bottom: 1px solid var(--border); background: var(--bg-panel-alt); }
+.flow-lab .level-trace-controls label { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 11px; }
+.flow-lab .level-trace-controls select { max-width: 158px; background: var(--bg-panel); }
+.flow-lab .level-trace-scope { display: flex; gap: 2px; }
+.flow-lab .level-trace-cutoff { padding: 5px 9px; border-bottom: 1px solid var(--border); color: var(--text-secondary); font: 11px/1.35 var(--font-mono); overflow-wrap: anywhere; }
+.flow-lab .level-trace-prompt { margin: 0 !important; padding: 7px 9px; color: var(--warn); font-size: 11px; }
+.flow-lab .level-trace-flow, .flow-lab .level-trace-book { padding: 4px 9px; border-bottom: 1px solid var(--border); }
+.flow-lab .level-trace-section-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 2px 6px; color: var(--text-secondary); font-size: 11px; }
+.flow-lab .level-trace-section-head strong { color: var(--text-primary); font-size: 12px; font-weight: 600; }
+.flow-lab .level-trace-flow-values { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 5px; margin: 2px 0 0; }
+.flow-lab .level-trace-flow-values > div { min-width: 0; padding: 2px 0 0; border-top: 1px solid var(--border-muted); }
+.flow-lab .level-trace-flow-values dt { color: var(--text-secondary); font-size: 11px; line-height: 1.2; }
+.flow-lab .level-trace-flow-values dd { margin: 1px 0 0; font: 500 12px/1.3 var(--font-mono); overflow-wrap: anywhere; }
+.flow-lab .level-trace-contained { color: var(--accent); font-size: 11px; }
+.flow-lab .level-trace-bounds { color: var(--text-secondary); font: 11px/1.25 var(--font-mono); overflow-wrap: anywhere; }
+.flow-lab .level-trace-sweep .level-trace-flow-values { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.flow-lab .level-trace-endpoints { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 8px; margin-top: 2px; }
+.flow-lab .level-trace-endpoints > :only-child { grid-column: 1 / -1; }
+.flow-lab .level-trace-observation { min-width: 0; padding: 2px 0; border-top: 1px solid var(--border-muted); }
+.flow-lab .level-trace-observation-head { display: grid; gap: 0; color: var(--text-secondary); font-size: 11px; }
+.flow-lab .level-trace-observation-head strong { font-size: 11px; font-weight: 600; color: var(--text-primary); }
+.flow-lab .level-trace-observation-head span { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.flow-lab .level-trace-observation-value { display: grid; gap: 0; margin-top: 2px; }
+.flow-lab .level-trace-observation-value b { font: 600 14px/1.3 var(--font-mono); overflow-wrap: anywhere; }
+.flow-lab .level-trace-observation-value :is(span, small) { color: var(--text-secondary); font-size: 11px; overflow-wrap: anywhere; }
+.flow-lab .level-trace-age { margin-top: 2px; color: var(--text-primary); font: 500 11px/1.35 var(--font-mono); overflow-wrap: anywhere; }
+.flow-lab .level-trace-tied { margin: 3px 0; padding: 3px 5px; border-left: 2px solid var(--warn); color: var(--text-primary); font-size: 11px; overflow-wrap: anywhere; }
+.flow-lab .level-trace-quote { margin-top: 4px; color: var(--text-secondary); font: 10px/1.4 var(--font-mono); overflow-wrap: anywhere; }
+.flow-lab .level-trace-provenance { display: block; margin-top: 3px; }
+.flow-lab .level-trace-math { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--border-muted); }
+.flow-lab .level-trace-math > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 5px; padding: 2px 0; }
+.flow-lab .level-trace-math span { color: var(--text-secondary); font-size: 11px; }
+.flow-lab .level-trace-math strong { flex: none; max-width: 100%; align-self: baseline; font: 600 13px/1.3 var(--font-mono); overflow-wrap: anywhere; }
+.flow-lab .level-trace-math p { margin: 2px 0 0; color: var(--text-secondary); font-size: 11px; }
+.flow-lab .level-trace-book .level-trace-path { margin: 2px 0 0; color: var(--warn); font-size: 11px; }
+.flow-lab .level-trace-reasons { margin: 4px 0 0; padding-left: 17px; color: var(--text-secondary); font-size: 11px; }
+.flow-lab .level-trace-disclosure { padding: 4px 9px; border-bottom: 1px solid var(--border); }
+.flow-lab .level-trace-disclosure > button { width: 100%; text-align: left; }
+.flow-lab .level-trace-disclosure > button::before { content: '▸'; display: inline-block; width: 16px; }
+.flow-lab .level-trace-disclosure > button[aria-expanded='true']::before { content: '▾'; }
+.flow-lab .level-trace-disclosure summary { cursor: pointer; font-size: 11px; }
+.flow-lab .level-trace-disclosure > p { color: var(--text-secondary); font-size: 11px; }
+.flow-lab .level-trace-explanation { margin: 4px 0 0; max-width: 76ch; overflow-wrap: anywhere; }
+.flow-lab .level-trace-explanation > div { padding: 4px 0; border-top: 1px solid var(--border-muted); }
+.flow-lab .level-trace-explanation dt { display: inline; color: var(--accent); font-weight: 600; margin-right: 3px; }
+.flow-lab .level-trace-explanation dd { display: inline; margin: 0; }
+.flow-lab .level-trace-sweep { padding: 3px 0; }
+.flow-lab .level-trace-sweep p { font-size: 11px; color: var(--text-secondary); }
+.flow-lab .level-trace-table-scroll { max-height: 240px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; margin-top: 5px; }
+.flow-lab .level-trace table { width: 100%; border-collapse: collapse; font-size: 10px; }
+.flow-lab .level-trace :is(th, td) { padding: 4px; border-bottom: 1px solid var(--border-muted); text-align: left; vertical-align: top; font-family: var(--font-mono); overflow-wrap: anywhere; }
+.flow-lab .level-trace th { position: sticky; top: 0; background: var(--bg-panel-alt); color: var(--text-secondary); font-weight: 500; }
+.flow-lab .level-trace td small { color: var(--text-secondary); }
+.flow-lab .level-trace-pagination { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 5px; color: var(--text-secondary); font: 10px var(--font-mono); }
+.flow-lab .level-trace-pagination button { min-height: 25px; }
+@container (max-width: 345px) {
+  .flow-lab .level-trace-flow-values { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .flow-lab .level-trace-endpoints { grid-template-columns: minmax(0, 1fr); }
+  .flow-lab .level-trace-controls { display: grid; }
+  .flow-lab .level-trace-controls select { max-width: none; }
+}
+@container flow-lab (max-width: 780px) {
+  .flow-lab .level-trace { height: auto; overflow: visible; }
+  .flow-lab .level-trace-anchor { position: static; }
+  .flow-lab .level-trace-table-scroll { max-height: none; overflow: visible; }
+}
+@media (forced-colors: active) {
+  .flow-lab .level-trace button[aria-pressed='true'] { outline: 1px solid Highlight; }
+}

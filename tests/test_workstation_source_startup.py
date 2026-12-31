@@ -2,6 +2,7 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import threading
 import time
@@ -416,6 +417,7 @@ def test_live_catalog_and_frame_do_not_wait_for_synthetic_preparation(
                     assert runtime.demo.descriptor.source_id == metadata.session_id
                     assert runtime.demo.descriptor.streams == metadata.streams
                     assert runtime.demo.duration_ns == 180_000_000_000
+                    assert runtime.demo.total_deliveries == 6970
                     replay = await runtime.create("demo", runtime.demo_id)
                     initial = await replay.frame()
                     assert initial["book"]["bids"]
@@ -435,6 +437,65 @@ def test_live_catalog_and_frame_do_not_wait_for_synthetic_preparation(
             release.set()
             client.portal.call(runtime.close)
             client.portal.call(registry.close)
+
+
+@pytest.mark.parametrize("fail_on_close", [False, True])
+def test_shutdown_stops_demo_at_input_boundary(tmp_path, monkeypatch, fail_on_close):
+    entered, release = threading.Event(), threading.Event()
+    resumed, finalized = threading.Event(), threading.Event()
+    original_inputs = DemoSource.inputs
+    retained = []
+
+    def paused_inputs(source):
+        with closing(original_inputs(source)) as inputs:
+            yield next(inputs)
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("demo input was not released")
+            try:
+                yield next(inputs)
+                resumed.set()
+                yield from inputs
+            finally:
+                finalized.set()
+                if fail_on_close:
+                    raise ValueError("demo input cleanup failed")
+
+    def observed_inputs(source):
+        # Retain a reference so garbage collection cannot stand in for close().
+        retained.append(paused_inputs(source))
+        return retained[-1]
+
+    monkeypatch.setattr(DemoSource, "inputs", observed_inputs)
+
+    async def scenario():
+        runtime = TerminalRuntime(state_dir=tmp_path)
+        try:
+            await runtime.start()
+            assert await asyncio.to_thread(entered.wait, 5)
+            closing_task = asyncio.create_task(runtime.close())
+            async with asyncio.timeout(5):
+                while not runtime.demo_task.cancelling():
+                    await asyncio.sleep(0)
+            assert not closing_task.done()
+            assert not finalized.is_set()
+            release.set()
+            await closing_task
+            assert finalized.is_set() and not resumed.is_set()
+            assert runtime.demo_task.cancelled()
+            assert runtime.demo is None
+            source = runtime.source(runtime.demo_id)
+            assert source["status"] == "unavailable"
+            assert source["reasons"] == [
+                "demo input cleanup failed"
+                if fail_on_close
+                else "demo initialization cancelled"
+            ]
+        finally:
+            release.set()
+            await runtime.close()
+
+    asyncio.run(scenario())
 
 
 def test_shutdown_joins_pending_metadata_enrichment(tmp_path, monkeypatch):

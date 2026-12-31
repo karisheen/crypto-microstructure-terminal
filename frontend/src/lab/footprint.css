@@ -55,6 +55,8 @@
   flex: 1 1 auto;
   min-height: 100px;
   min-width: 0;
+  /* Keep the sticky profile's right edge on a whole CSS pixel. */
+  width: round(down, 100%, 1px);
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -163,6 +165,9 @@
 .flow-lab .fp-table .fp-cell-poc { box-shadow: inset 0 -1px var(--poc); }
 .flow-lab .fp-table .fp-cell-tied { box-shadow: inset 0 -1px var(--poc), inset 0 -3px var(--bg-chart), inset 0 -4px var(--poc); }
 .flow-lab .fp-cell.fp-inspected { outline: 1px solid var(--text-secondary); outline-offset: -1px; }
+.flow-lab .fp-panel .fp-table button.fp-cell.fp-pinned { outline: 2px solid var(--accent); outline-offset: -2px; }
+.flow-lab .fp-panel .fp-table button.fp-cell.fp-pinned:focus-visible { outline-color: var(--focus); }
+.flow-lab .fp-pin-mark { position: absolute; left: 3px; top: 2px; color: var(--accent); font-size: 8px; }
 .flow-lab .fp-table .fp-price-inspected { color: var(--accent); box-shadow: inset 3px 0 var(--accent); }
 .flow-lab .fp-panel .fp-table button.fp-profile-cell { position: relative; display: block; width: 100%; height: var(--fp-row-height); min-height: 0; box-sizing: border-box; box-shadow: none; padding: 0 7px; border: 0; border-radius: 0; background: transparent; color: var(--text-primary); cursor: crosshair; font: 11px var(--font-mono); }
 .flow-lab .fp-profile-bar { position: absolute; display: flex; align-items: stretch; left: 0; top: 20%; bottom: 20%; max-width: 100%; opacity: .6; }
@@ -179,7 +184,13 @@
 .flow-lab .fp-table tfoot small { font-size: 10px; }
 .flow-lab .fp-table tfoot .fp-selected { box-shadow: inset 0 -2px var(--accent); }
 .flow-lab .fp-inspector { position: relative; display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 3px 12px; min-height: 34px; padding: 5px 8px; border-top: 1px solid var(--border); background: var(--bg-panel); font: 11px var(--font-mono); color: var(--text-secondary); }
-.flow-lab .fp-inspector-values { display: flex; gap: 12px; min-width: 0; max-width: 100%; overflow-x: auto; white-space: nowrap; scrollbar-width: thin; }
+.flow-lab .fp-inspector-values { display: flex; flex: 1 1 300px; gap: 12px; min-width: 0; max-width: 100%; overflow-x: auto; white-space: nowrap; scrollbar-width: thin; }
+.flow-lab .fp-pin-label { flex: 0 0 100%; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: thin; color: var(--accent); }
+.flow-lab .fp-pin-label strong { font-weight: 500; }
+.flow-lab .fp-cell-actions { display: flex; flex: 0 0 auto; gap: 4px; }
+.flow-lab .fp-cell-actions button { min-height: 25px; padding: 3px 7px; border: 1px solid var(--border); border-radius: 0; background: var(--bg-surface); color: var(--text-primary); font: 11px var(--font-ui); cursor: pointer; white-space: nowrap; }
+.flow-lab .fp-cell-actions button:hover:not(:disabled) { background: var(--bg-hover); }
+.flow-lab .fp-cell-actions button:disabled { color: var(--text-muted); cursor: default; }
 .flow-lab .fp-inspector-values strong, .flow-lab .fp-inspector-values b { font-weight: 500; }
 .flow-lab .fp-inspector-values > strong { color: var(--text-primary); }
 .flow-lab .fp-exact { margin-left: auto; font: 10px var(--font-ui); }
@@ -208,4 +219,5 @@
   .flow-lab .fp-cell-tied { border-bottom: 3px double Highlight; }
   .flow-lab .fp-profile-bar { opacity: 1; forced-color-adjust: none; }
   .flow-lab .fp-table .fp-selected { outline: 1px solid Highlight; }
+  .flow-lab .fp-panel .fp-table button.fp-cell.fp-pinned { outline: 2px solid Highlight; }
 }

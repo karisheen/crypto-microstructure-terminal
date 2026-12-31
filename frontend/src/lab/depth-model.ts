@@ -24,6 +24,16 @@ export interface DepthMapModel {
   high: string | null;
 }
 
+export type ResolveDepth = (series: Series) => DepthMapModel;
+
+/** Keep only this admitted series' projection; every other prefix is independent. */
+export function makeDepthProjection(owner: Series): ResolveDepth {
+  let projected: DepthMapModel | undefined;
+  return request => request === owner
+    ? (projected ??= depthMapModel(owner))
+    : depthMapModel(request);
+}
+
 const SAMPLE_LIMIT = 48;
 const SIDE_LIMIT = 96;
 const NATIVE_SIDE_LIMIT = 128;

@@ -140,7 +140,9 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     }
   }, [requestedView, requestedMode, activeCenter, centerIdentity, occupiedCenter]);
   const centerRow = requestedView && activeCenter ? priceRowProjector(requestedView.price_min, requestedView.price_step)(activeCenter.origin) + activeCenter.row : occupiedCenter;
-  const requestedRowViewport = useMemo(() => requestedView ? chartRowViewport(requestedView, requestedMode, plotArea(size.width, size.height).height, centerRow, props.footprintOverview ?? false) : EMPTY_ROW_VIEWPORT, [requestedView, requestedMode, size, centerRow, props.footprintOverview]);
+  const { first: firstRow, count: rowCount } = useMemo(() => requestedView ? chartRowViewport(requestedView, requestedMode, plotArea(size.width, size.height).height, centerRow, props.footprintOverview ?? false) : EMPTY_ROW_VIEWPORT, [requestedView, requestedMode, size, centerRow, props.footprintOverview]);
+  // Holding the fallback center must not restart a pending paint for the same rows.
+  const requestedRowViewport = useMemo(() => ({ first: firstRow, count: rowCount }), [firstRow, rowCount]);
   const rowViewport = presented?.rowViewport ?? EMPTY_ROW_VIEWPORT;
   const panPrice = useCallback((rows: number) => {
     if (requestedMode === 'cvd' || requestedMode === 'ofi') return;
@@ -282,7 +284,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     if (drawnRef.current?.view === requestedView) drawFrame = requestAnimationFrame(draw);
     else draw();
     return () => { cancelled = true; cancelAnimationFrame(drawFrame); cancelAnimationFrame(paintFrame); cancelAnimationFrame(acknowledgeFrame); };
-  }, [requestedView, requestedMode, contrast, tradeContrast, profileScale, showTrades, showQuotes, requestedTimeZone, requestedRowViewport, props.quoteUnit, props.observedPriceOverlay, props.observedPriceAdmissionReason, size, visibilityRevision, themeRevision, receivedAtMs, id, identity, error, clearPresentation]);
+  }, [requestedView, requestedMode, contrast, tradeContrast, profileScale, showTrades, showQuotes, requestedTimeZone, requestedRowViewport, props.footprintOverview, props.quoteUnit, props.observedPriceOverlay, props.observedPriceAdmissionReason, size, visibilityRevision, themeRevision, receivedAtMs, id, identity, error, clearPresentation]);
 
   useEffect(() => {
     if (document.visibilityState !== 'visible' || !visible.current || !presented || drawnRef.current !== presented || host.current?.closest('[hidden]')) return;
