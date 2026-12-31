@@ -114,16 +114,24 @@ async function unchangedAcquisition(api: APIRequestContext, before: Frame, obser
 }
 
 async function unmonitored(page: Page, id: string) {
-  const candidate = row(page, id);
-  await expect(candidate).toHaveAttribute('data-market-role', 'candidate');
-  await expect(candidate).toHaveAttribute('data-quote-state', 'not monitored');
-  await expect(candidate.locator('[data-field="mid"]')).toHaveText('Not monitored');
-  await expect(candidate.locator('[data-field="mid"] > strong')).toHaveCount(0);
-  for (const field of ['spread', 'bid', 'ask', 'bid_size', 'ask_size', 'last', 'state']) {
-    await expect(candidate.locator(`[data-field="${field}"]`)).toHaveText('');
-  }
-  expect(await candidate.getAttribute('data-quote-epoch')).toBeNull();
-  expect(await candidate.getAttribute('data-quote-received-ns')).toBeNull();
+  // Sample once after the row controls are ready. Arrays distinguish missing or duplicate cells from one empty cell.
+  const cut = await row(page, id).evaluateAll(rows => rows.map(candidate => {
+    const texts = (field: string) => Array.from(candidate.querySelectorAll(`[data-field="${field}"]`), cell => cell.textContent);
+    return {
+      role: candidate.getAttribute('data-market-role'),
+      state: candidate.getAttribute('data-quote-state'),
+      epoch: candidate.getAttribute('data-quote-epoch'),
+      received: candidate.getAttribute('data-quote-received-ns'),
+      mid: texts('mid'), strong: candidate.querySelectorAll('[data-field="mid"] > strong').length,
+      spread: texts('spread'), bid: texts('bid'), ask: texts('ask'), bidSize: texts('bid_size'),
+      askSize: texts('ask_size'), last: texts('last'), stateText: texts('state'),
+    };
+  }));
+  expect(cut, `${id} is a passive candidate without quote values`).toEqual([{
+    role: 'candidate', state: 'not monitored', epoch: null, received: null,
+    mid: ['Not monitored'], strong: 0,
+    spread: [''], bid: [''], ask: [''], bidSize: [''], askSize: [''], last: [''], stateText: [''],
+  }]);
 }
 
 async function monitor(page: Page, id: string) {
@@ -348,6 +356,7 @@ test('exact nonstarter HYPE spot and perpetual selections retire native streams 
     if (receipts.length > 128) receipts.shift();
   });
   const retiredStreams = new Set(initial.telemetry.ingestion.map(item => item.stream_id));
+  const errors: unknown[] = [];
   let previous = initial;
   try {
     await cdp.send('Network.enable');
@@ -446,5 +455,11 @@ test('exact nonstarter HYPE spot and perpetual selections retire native streams 
     expect(requests.map(item => item.path)).toEqual(Array(6).fill('/api/v1/subscriptions'));
     expect(requests.map(item => item.body?.instrument_id)).toEqual([spot, perpetual, spot, perpetual, spot, perpetual]);
     expect(await storage(page)).toEqual({ local: [], session: [], databases: [], caches: [] });
-  } finally { await cdp.detach(); }
+  } catch (error) {
+    errors.push(error);
+  } finally {
+    try { await cdp.detach(); } catch (error) { errors.push(error); }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, `HYPE selection and CDP detach failed: ${errors.map(String).join('; ')}`);
 });

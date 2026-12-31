@@ -26,45 +26,95 @@ async function storage(page: Page) {
   }));
 }
 
+const marketNames = source.markets.map(item => `Select ${item.symbol} perpetual`);
+
 async function temporalEvidence(page: Page, cursor: number, symbol = 'BTC') {
   const root = page.getByTestId('reservoir-study');
   const market = source.markets.find(item => item.symbol === symbol)!;
-  await expect(root.getByTestId('study-playhead')).toHaveAttribute('datetime', new Date(cursor).toISOString());
-  const chart = root.locator('[data-study-chart]');
-  await expect(chart).toBeVisible();
-  const closed = market.candles.filter(bar => bar[0] + 60_000 <= cursor);
-  await expect(chart).toHaveAttribute('data-candle-count', String(closed.length));
-  const lastClosed = closed.at(-1)!;
-  await expect(chart).toHaveAttribute('data-last-closed-end', new Date(lastClosed[0] + 60_000).toISOString());
-  await Promise.all(source.markets.map(async item => {
-    const latest = item.candles.filter(bar => bar[0] + 60_000 <= cursor).at(-1);
-    const time = root.getByRole('button', { name: `Select ${item.symbol} perpetual` }).locator('time[datetime]');
-    if (latest) await expect(time).toHaveAttribute('datetime', new Date(latest[0] + 60_000).toISOString());
-    else await expect(time).toHaveCount(0);
-  }));
-  const sampled = root.getByRole('region', { name: 'Sampled L2' });
-  await expect(sampled).toBeVisible();
-  const book = market.books.filter(item => item[0] <= cursor).at(-1);
-  if (cursor === first) {
-    expect(book).toBeUndefined();
-    expect(await sampled.getAttribute('data-book-ms')).toBeNull();
-    await expect(sampled.locator('time[datetime]')).toHaveCount(0);
-  } else {
-    expect(book).toBeDefined();
-    await expect(sampled).toHaveAttribute('data-book-ms', String(book![0]));
-    await expect(sampled.locator('time[datetime]')).toHaveAttribute('datetime', new Date(book![0]).toISOString());
-    await expect(sampled).toContainText(`Block ${book![1]}`);
-  }
-  const shown = await root.getByRole('region', { name: 'Crossed executions' })
-    .locator('tr[data-trade-ms]').evaluateAll(rows => rows.map(row => ({
-      ms: row.getAttribute('data-trade-ms'), time: row.querySelector('time')?.getAttribute('datetime'),
-    })));
-  const crossed = market.trades.filter(item => item[0] <= cursor);
-  if (crossed.length) expect(shown.length).toBeGreaterThan(0);
-  expect(shown.map(item => Number(item.ms))).toEqual(
-    shown.length ? crossed.slice(-shown.length).reverse().map(item => item[0]) : [],
-  );
-  for (const row of shown) expect(row.time).toBe(new Date(Number(row.ms)).toISOString());
+  const iso = new Date(cursor).toISOString();
+  const playhead = root.getByTestId('study-playhead');
+  // Wait only for the cursor commit. Re-read it with all its evidence in one
+  // observation, without retrying a wrong clock, book, candle or execution.
+  await expect(playhead).toHaveAttribute('datetime', iso);
+  const snapshot = await playhead
+    .or(root.getByRole('slider', { name: 'Historical time', exact: true }))
+    .or(root.getByLabel('Historical clock', { exact: true }))
+    .or(root.getByRole('button', { name: /^(Play|Pause) historical study$/ }))
+    .or(root.getByRole('button', { name: /^Select .+ perpetual$/ }))
+    .or(root.locator('[data-study-chart]'))
+    .or(root.getByRole('region', { name: /^(Sampled L2|Crossed executions)$/ }))
+    .evaluateAll((nodes, names) => {
+      // Consume each role match once: duplicates and a Pause control must fail too.
+      const take = (selector: string) => {
+        const index = nodes.findIndex(node => node.matches(selector));
+        if (index === -1) throw new Error(`Missing study evidence: ${selector}`);
+        return nodes.splice(index, 1)[0]!;
+      };
+      const named = (name: string) => take(`[aria-label="${name}"]:not([aria-labelledby])`);
+      const visible = (node: Element) => {
+        const { width, height } = node.getBoundingClientRect();
+        return width > 0 && height > 0 && node.checkVisibility({ visibilityProperty: true });
+      };
+      const times = (node: Element) => Array.from(node.querySelectorAll('time'), time => time.getAttribute('datetime'));
+      const head = take('[data-testid="study-playhead"]');
+      const slider = named('Historical time') as HTMLInputElement;
+      const clock = named('Historical clock') as HTMLInputElement;
+      const play = named('Play historical study');
+      const chart = take('[data-study-chart]');
+      const sampled = named('Sampled L2');
+      const tape = named('Crossed executions');
+      const markets = names.map(name => {
+        const button = named(name);
+        return { name, pressed: button.getAttribute('aria-pressed'), times: times(button) };
+      });
+      return {
+        datetime: head.getAttribute('datetime'), text: head.textContent,
+        slider: slider.value, clock: clock.valueAsNumber, playVisible: visible(play),
+        unexpected: nodes.map(node => node.getAttribute('aria-label')),
+        chart: {
+          visible: visible(chart), label: chart.getAttribute('aria-label'),
+          count: chart.getAttribute('data-candle-count'), end: chart.getAttribute('data-last-closed-end'),
+        },
+        markets,
+        book: {
+          visible: visible(sampled), ms: sampled.getAttribute('data-book-ms'), times: times(sampled),
+          block: sampled.querySelector('.history-book-provenance span')?.textContent,
+        },
+        trades: Array.from(tape.querySelectorAll('tbody tr, tr[data-trade-ms]'), row => ({
+          ms: row.getAttribute('data-trade-ms'), times: times(row),
+        })),
+      };
+    }, marketNames);
+
+  const closed = market.candles.findLastIndex(bar => bar[0] + 60_000 <= cursor);
+  const book = market.books.findLast(item => item[0] <= cursor);
+  if (cursor === first) expect(book).toBeUndefined();
+  else expect(book).toBeDefined();
+  const crossed = market.trades.findLastIndex(item => item[0] <= cursor) + 1;
+  if (crossed) expect(snapshot.trades.length).toBeGreaterThan(0);
+  expect(snapshot, `${symbol} evidence at ${iso}`).toEqual({
+    datetime: iso, text: iso.slice(11, 23),
+    slider: String(cursor), clock: cursor - day(0, 0), playVisible: true, unexpected: [],
+    chart: {
+      visible: true, label: `${symbol} historical publisher candles`,
+      count: String(closed + 1), end: new Date(market.candles[closed]![0] + 60_000).toISOString(),
+    },
+    markets: source.markets.map((item, index) => {
+      const latest = item.candles.findLast(bar => bar[0] + 60_000 <= cursor);
+      return {
+        name: marketNames[index], pressed: String(item.symbol === symbol),
+        times: latest ? [new Date(latest[0] + 60_000).toISOString()] : [],
+      };
+    }),
+    book: {
+      visible: true, ms: book ? String(book[0]) : null, times: book ? [new Date(book[0]).toISOString()] : [],
+      block: book ? `Block ${book[1]}` : 'No sample at cursor',
+    },
+    trades: Array.from({ length: Math.min(crossed, snapshot.trades.length) }, (_, offset) => {
+      const ms = market.trades[crossed - 1 - offset]![0];
+      return { ms: String(ms), times: [new Date(ms).toISOString()] };
+    }),
+  });
 }
 
 async function noRootOverflow(page: Page) {
@@ -369,16 +419,7 @@ test('historical arrows retain seconds while execution steps preserve exact tied
     }), 'Every visible header number fits its cell and viewport without clipping').toBe(true);
   };
 
-  const expectCursor = async (ms: number) => {
-    await Promise.all([
-      expect(timeline).toHaveValue(String(ms)),
-      expect(clock).toHaveJSProperty('valueAsNumber', ms - day(0, 0)),
-      expect(root.getByTestId('study-playhead')).toHaveText(new Date(ms).toISOString().slice(11, 23)),
-      expect(play).toBeVisible(),
-      expect(root.getByRole('button', { name: 'Pause historical study', exact: true })).toHaveCount(0),
-      temporalEvidence(page, ms),
-    ]);
-  };
+  const expectCursor = (ms: number) => temporalEvidence(page, ms);
   const setClock = async (ms: number) => {
     await clock.fill(new Date(ms).toISOString().slice(11, 23));
     await expectCursor(ms);

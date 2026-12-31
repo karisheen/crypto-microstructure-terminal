@@ -30,6 +30,69 @@ function provenance(book: Depth): { block: string | null; fields: readonly (read
   return { block: null, fields: [['Reference', book.ref]] };
 }
 
+// Chromium can latch both directions to the same scroller, even at its edge.
+// Route only straight vertical input still physically over this plot, one
+// scrollport per event. Leave other gestures and the outer page to the browser.
+function bindDepthWheel(plot: HTMLElement) {
+  const root = plot.closest('.flow-lab');
+  if (!root) return;
+  let fraction = 0;
+  let fractionPort: HTMLElement | null = null;
+  const reset = () => { fraction = 0; fractionPort = null; };
+  const wheel = (event: WheelEvent) => {
+    const mode = event.deltaMode;
+    if (!event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+      || !event.deltaY || event.deltaX || event.deltaZ || plot.scrollHeight <= plot.clientHeight
+      || !plot.contains(document.elementFromPoint(event.clientX, event.clientY))) {
+      reset();
+      return;
+    }
+    const direction = Math.sign(event.deltaY);
+    for (let port: HTMLElement | null = plot; port; port = port.parentElement) {
+      const style = getComputedStyle(port);
+      const scrollable = style.overflowY === 'auto' || style.overflowY === 'scroll';
+      const before = port.scrollTop;
+      // At a native bottom, rounded dimensions can leave a writable pixel
+      // that the next native wheel undoes. Skip it only on the way out through
+      // a scrolled ancestor; the plot must retain its last pixel of travel.
+      const bottomSlack = port !== plot && style.overscrollBehaviorY === 'auto' ? 1 : 0;
+      const bottom = scrollable ? port.scrollHeight - port.clientHeight : 0;
+      const canScrollDown = bottom - before > (before > 0 ? bottomSlack : 0);
+      if (scrollable && (direction < 0 ? before > 0 : canScrollDown)) {
+        const unit = mode === WheelEvent.DOM_DELTA_PAGE ? port.clientHeight
+          : mode === WheelEvent.DOM_DELTA_LINE ? parseFloat(style.lineHeight) || parseFloat(style.fontSize) : 1;
+        // Net only the signed fractions: a reversal's whole pixels move immediately.
+        const carry = port === fractionPort && (fraction < 0 ? before > 0 : canScrollDown) ? fraction : 0;
+        const delta = event.deltaY * unit;
+        const whole = Math.trunc(delta);
+        const remainder = (delta - whole) + carry;
+        const extra = Math.trunc(remainder);
+        const pixels = whole + extra;
+        if (pixels) port.scrollTop = before + pixels;
+        const after = pixels ? port.scrollTop : before;
+        // A clamped write with no travel also leaves the wheel for the next port.
+        if (!pixels || after !== before) {
+          // Allow tiny inward steps to build up at an edge, but never carry into one.
+          if (!pixels || (after === before + pixels && after > 0 && bottom - after > bottomSlack)) {
+            fraction = remainder - extra;
+            fractionPort = port;
+          } else reset();
+          event.preventDefault();
+          return;
+        }
+      }
+      if (port === root || (scrollable && style.overscrollBehaviorY !== 'auto')) break;
+    }
+    reset();
+  };
+  plot.addEventListener('wheel', wheel, { passive: false });
+  plot.addEventListener('pointerleave', reset);
+  return () => {
+    plot.removeEventListener('wheel', wheel);
+    plot.removeEventListener('pointerleave', reset);
+  };
+}
+
 export function DepthMap({ series, bins, selected, onSelect, target, onTrace, resolveDepth = depthMapModel }: DepthMapProps) {
   const model = useMemo(() => resolveDepth(series), [series, resolveDepth]);
   const baseGeometry = useMemo(() => depthGeometry(model), [model]);
@@ -49,6 +112,10 @@ export function DepthMap({ series, bins, selected, onSelect, target, onTrace, re
   const [labWidth, setLabWidth] = useState(0);
   const [scrollLeft, setScrollLeft] = useState(0);
   const hasSamples = model.samples.length > 0;
+  useEffect(() => {
+    if (!plot.current) return;
+    return bindDepthWheel(plot.current);
+  }, [hasSamples]);
   useEffect(() => {
     const element = plot.current;
     const section = lab.current;

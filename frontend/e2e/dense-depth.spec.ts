@@ -694,6 +694,121 @@ test('dense native depth keeps keyboard, wheel and resize navigation visible in 
   await assertNoReacquisition(state);
 });
 
+for (const width of [810, 1100]) {
+  test(`dense native depth reverses immediately and escapes both wheel edges in ${width}×700 Split`, async ({ page, createdDemo, evidence }) => {
+    const state = await openDenseDepth(page, createdDemo, evidence);
+    const { lab, plot, samples, price } = state;
+    await page.setViewportSize({ width, height: 700 });
+    await expect(lab).toHaveAttribute('data-layout', 'split');
+    await plot.press('Home');
+    await price.selectOption('0');
+    await expect(samples).toHaveValue('0');
+    await expect(price).toHaveValue('0');
+    await plot.hover({ position: { x: 150, y: 80 } });
+    const extent = await plot.evaluate(element => element.scrollHeight - element.clientHeight);
+    expect(extent).toBeGreaterThan(0);
+
+    // Observe at dispatch, before each wheel takes effect. No reads, waits or
+    // pointer moves between the outward input and its single reversal.
+    const observe = () => plot.evaluateHandle((element, selector) => {
+      const plot = element as HTMLElement;
+      const parent = plot.closest(selector)!;
+      const start = plot.getBoundingClientRect().top;
+      const position = (x: number, y: number) => ({
+        x, y, hit: plot.contains(document.elementFromPoint(x, y)), top: plot.scrollTop,
+        parent: parent.scrollTop, shift: start - plot.getBoundingClientRect().top,
+      });
+      const inputs: {
+        x: number; y: number; hit: boolean; top: number; parent: number; shift: number;
+        trusted: boolean; mode: number; delta: number;
+      }[] = [];
+      const capture = (event: WheelEvent) => {
+        inputs.push({ ...position(event.clientX, event.clientY), trusted: event.isTrusted, mode: event.deltaMode, delta: event.deltaY });
+      };
+      plot.addEventListener('wheel', capture, { capture: true, passive: true });
+      return () => {
+        plot.removeEventListener('wheel', capture, true);
+        return { inputs, after: position(inputs[0]!.x, inputs[0]!.y) };
+      };
+    }, width === 810 ? '.lab-depth' : '.flow-lab-charts');
+    const witness = await observe();
+    await page.mouse.wheel(0, -10000); // plot and parents already at the top
+    await page.mouse.wheel(0, 1000);
+    await page.mouse.wheel(0, 60); // escape down, keeping the plot under the pointer
+    await page.mouse.wheel(0, -1000);
+    await page.mouse.wheel(0, -10000); // escape back up
+    await page.mouse.wheel(0, 1000);
+    await expect.poll(() => plot.evaluate(element => element.scrollTop)).toBe(extent);
+    const { inputs, after } = await witness.evaluate(read => read());
+    await witness.dispose();
+    const held = { x: inputs[0]!.x, y: inputs[0]!.y, hit: true, trusted: true, mode: 0 };
+    expect(inputs).toEqual([
+      { ...held, delta: -10000, top: 0, parent: 0, shift: 0 },
+      { ...held, delta: 1000, top: 0, parent: 0, shift: 0 },
+      { ...held, delta: 60, top: extent, parent: 0, shift: 0 },
+      { ...held, delta: -1000, top: extent, parent: 60, shift: 60 },
+      { ...held, delta: -10000, top: 0, parent: 60, shift: 60 },
+      { ...held, delta: 1000, top: 0, parent: 0, shift: 0 },
+    ]);
+    expect(after).toEqual({ x: held.x, y: held.y, hit: true, top: extent, parent: 0, shift: 0 });
+    await expect(samples).toHaveValue('0');
+    await expect(price).toHaveValue('0');
+
+    // Keep the pointer parked. The next dispatch witnesses each group's net
+    // pixel before any further input can mask a lost fractional correction.
+    const inset = Math.floor(extent / 2);
+    expect(inset).toBeGreaterThan(1);
+    const middle = extent - inset;
+    const corrections = await observe();
+    await page.mouse.wheel(0, -inset);
+    for (const direction of [1, -1]) {
+      for (const delta of [0.75, -0.25, 0.75, -0.25]) await page.mouse.wheel(0, direction * delta);
+    }
+    await page.mouse.wheel(0, 0.75);
+    await page.mouse.wheel(0, -1); // a partial must not swallow a whole-pixel reversal
+    await page.mouse.wheel(0, 1000); // restore the bottom for the native escape below
+    await expect.poll(() => plot.evaluate(element => element.scrollTop)).toBe(extent);
+    const steps = await corrections.evaluate(read => read());
+    await corrections.dispose();
+    const at = (delta: number, top: number) => ({ ...held, delta, top, parent: 0, shift: 0 });
+    expect(steps.inputs).toEqual([
+      at(-inset, extent),
+      at(0.75, middle), at(-0.25, middle), at(0.75, middle), at(-0.25, middle + 1),
+      at(-0.75, middle + 1), at(0.25, middle + 1), at(-0.75, middle + 1), at(0.25, middle),
+      at(0.75, middle), at(-1, middle), at(1000, middle - 1),
+    ]);
+    expect(steps.after).toEqual(after);
+    await expect(samples).toHaveValue('0');
+    await expect(price).toHaveValue('0');
+
+    if (width === 810) {
+      // Exhaust stacked Depth with native input outside the plot. A locator
+      // hover on the remaining strip would scroll it back into view.
+      const { depth } = state;
+      const charts = lab.locator('.flow-lab-charts');
+      await depth.locator('.lab-depth__toolbar').hover({ position: { x: 4, y: 12 } });
+      await page.mouse.wheel(0, 10000);
+      await expect.poll(() => depth.evaluate(element =>
+        Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop))).toBeLessThanOrEqual(1);
+      const bottom = await depth.evaluate(element => element.scrollTop);
+      expect(bottom).toBeGreaterThan(0);
+      expect(await charts.evaluate(element => element.scrollTop)).toBe(0);
+      const y = await plot.evaluate(element => Math.floor((element.getBoundingClientRect().bottom
+        + element.closest('.lab-depth')!.getBoundingClientRect().top) / 2));
+      await page.mouse.move(held.x, y);
+      expect(await plot.evaluate((element, point) =>
+        element.contains(document.elementFromPoint(point.x, point.y)), { x: held.x, y })).toBe(true);
+      await page.mouse.wheel(0, 60);
+      await expect.poll(() => charts.evaluate(element => element.scrollTop)).toBe(60);
+      expect(await depth.evaluate(element => element.scrollTop)).toBe(bottom);
+      expect(await plot.evaluate(element => element.scrollTop)).toBe(extent);
+      await expect(samples).toHaveValue('0');
+      await expect(price).toHaveValue('0');
+    }
+    await assertNoReacquisition(state);
+  });
+}
+
 test('dense native depth row opens a dated grouped level investigation without reacquisition', async ({ page, createdDemo, evidence }) => {
   const state = await openDenseDepth(page, createdDemo, evidence);
   const { view, retained, frame, dialog, lab, depth, samples, price, primary } = state;

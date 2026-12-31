@@ -19,6 +19,7 @@ from pathlib import Path
 from sys import getsizeof
 import time
 from tempfile import TemporaryDirectory
+from threading import Event
 from typing import (
     AsyncIterator,
     Callable,
@@ -2955,6 +2956,7 @@ class TerminalRuntime:
         self.candle_service = CandleService()
         self.demo: ReplaySource | None = None
         self.demo_task: asyncio.Task[None] | None = None
+        self._demo_stop: Event | None = None
         self._capture_task: asyncio.Task[None] | None = None
         self.metadata_task: asyncio.Task[None] | None = None
         self.demo_ready = asyncio.Event()
@@ -3329,12 +3331,15 @@ class TerminalRuntime:
             # Synthetic preparation owns no catalog cache, database or reader.
             # Keep it off the control-plane worker, but join its bounded thread
             # work before cancellation/close can retire this source loader.
+            if self.closed:
+                raise asyncio.CancelledError
+            self._demo_stop = Event()
             preparation = asyncio.create_task(
-                asyncio.to_thread(MemoryReplaySource.demo)
+                asyncio.to_thread(MemoryReplaySource.demo, stop=self._demo_stop)
             )
             demo = await join_owned(preparation)
-            if self.display is not None and self.closed:
-                raise RuntimeFailure(503, "runtime is closing")
+            if self.closed:
+                raise asyncio.CancelledError
             self.demo = demo
             self.sources[self.demo_id]["status"] = "ready"
             if self.display is not None:
@@ -3342,27 +3347,23 @@ class TerminalRuntime:
                 self.sources[self.demo_id]["label"] = self.sources[self.demo_id][
                     "label"
                 ].removesuffix(" (on demand)")
-        except asyncio.CancelledError:
-            if self.display is not None:
-                self.sources[self.demo_id].update(
-                    {
-                        "status": "unavailable",
-                        "reasons": ["demo initialization cancelled"],
-                    }
-                )
-            raise
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
+            # join_owned retains a worker failure as the cancellation's cause.
+            cancelled = isinstance(exc, asyncio.CancelledError)
+            failure = exc.__cause__ if cancelled else exc
+            if not isinstance(failure, Exception):
+                reason = "demo initialization cancelled"
+            elif self.display is not None:
+                reason = "demo source unavailable"
+            else:
+                reason = str(failure)
             self.sources[self.demo_id].update(
-                {
-                    "status": "unavailable",
-                    "reasons": [
-                        "demo source unavailable"
-                        if self.display is not None
-                        else str(exc)
-                    ],
-                }
+                {"status": "unavailable", "reasons": [reason]}
             )
+            if cancelled:
+                raise
         finally:
+            self._demo_stop = None
             self.demo_ready.set()
 
     async def _ensure_display_demo(self) -> None:
@@ -4175,6 +4176,10 @@ class TerminalRuntime:
 
     async def _close_runtime(self) -> None:
         self.closed = True
+        # Display initializers can themselves be joining the shared demo task.
+        # Signal its worker before draining them; still join the loader below.
+        if self._demo_stop is not None:
+            self._demo_stop.set()
         if self._listing_refresh_task is not None:
             self._listing_refresh_task.cancel()
             await join_owned(

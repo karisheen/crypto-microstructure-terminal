@@ -55,6 +55,8 @@
   flex: 1 1 auto;
   min-height: 100px;
   min-width: 0;
+  /* Keep the sticky profile's right edge on a whole CSS pixel. */
+  width: round(down, 100%, 1px);
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
