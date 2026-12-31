@@ -2,10 +2,33 @@ import { expect, type Locator, type Page } from '@playwright/test';
 import type { Catalog, Frame, VisualColumn, VisualGrid } from '../src/api';
 import { compareDepth } from '../src/depth-ladder-model';
 import { addExact } from '../src/history/flow-bins';
-import { test } from './demo-fixture';
+import { mergeVisualGrid } from '../src/workspace';
+import { test as base } from './demo-fixture';
 import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 
-test.use({ viewport: { width: 1920, height: 1080 } });
+interface DenseEvidence {
+  ready?: DOMStringMap;
+  click?: DOMStringMap;
+  frozen?: DOMStringMap;
+  receipts: Record<string, unknown>[];
+  sampleCount?: number;
+  samplesChecked?: number;
+}
+
+const test = base.extend<{ evidence: DenseEvidence }>({
+  evidence: async ({ viewport }, use, info) => {
+    const evidence: DenseEvidence = { receipts: [] };
+    await use(evidence);
+    await info.attach('dense-depth.json', { body: JSON.stringify({ viewport, ...evidence }), contentType: 'application/json' });
+  },
+});
+
+test.use({
+  viewport: { width: 1920, height: 1080 },
+  // Repeated DOM snapshots serialize thousands of SVG cells per action. Keep failure
+  // timings, images and sources, and attach compact grid evidence on every run.
+  trace: { mode: 'retain-on-failure', snapshots: false, screenshots: true, sources: true, attachments: true },
+});
 
 async function axisAndWindow(plot: Locator, sampleIndex: number, prices: readonly string[]) {
   // Browser reads rendered cells and layout; real controls alone change navigation and scroll.
@@ -96,7 +119,7 @@ async function exactSample(depth: Locator, sampleIndex: number, view: VisualGrid
   await technical.locator(':scope > summary').click();
   await plot.scrollIntoViewIfNeeded();
 
-  const options = await price.locator('option').evaluateAll(nodes => nodes.map(option => ({
+  const options = await price.locator('option').evaluateAll((nodes: HTMLOptionElement[]) => nodes.map(option => ({
     value: option.value, text: option.textContent!,
   })));
   const column = plot.locator(`[data-sample="${sampleIndex}"]`);
@@ -141,7 +164,7 @@ async function exactSample(depth: Locator, sampleIndex: number, view: VisualGrid
   }, { sampleIndex, chosen })).toBe(true);
 }
 
-async function openDenseDepth(page: Page, createdDemo: () => Promise<Frame>) {
+async function openDenseDepth(page: Page, createdDemo: () => Promise<Frame>, evidence: DenseEvidence) {
   const diagnostics: string[] = [], pageErrors: string[] = [];
   page.on('console', message => {
     if ((message.type() === 'warning' || message.type() === 'error') && /title/i.test(message.text())) diagnostics.push(message.text());
@@ -213,19 +236,41 @@ async function openDenseDepth(page: Page, createdDemo: () => Promise<Frame>) {
   expect(frame.book?.asks.length).toBeGreaterThan(0);
   await expect(page.locator('.replay-controls .cursor')).toContainText('3485 / 6970');
   const cursorAtAdmission = await page.locator('.replay-controls .cursor').innerText();
-  const receipts = new Map<string, { sessionId: string; view: VisualGrid }>();
+  const receipts = new Map<string, VisualGrid>();
+  let previous: VisualGrid | null = null;
   const receiptErrors: unknown[] = [], receiptReads: Promise<void>[] = [];
   page.on('response', response => {
     if (new URL(response.url()).pathname !== '/api/v1/visualization' || response.request().method() !== 'POST') return;
     const body = response.request().postDataJSON();
     if (body.session_id !== frame.session_id || body.generation !== frame.generation) return;
-    receiptReads.push((async () => {
+    // Process in response order, not in the order Playwright finishes reading bodies.
+    receiptReads.push((receiptReads.at(-1) ?? Promise.resolve()).then(async () => {
       expect(response.ok()).toBe(true);
-      const view = await response.json() as VisualGrid;
-      expect(view.generation).toBe(body.generation);
-      expect(view.instrument_id).toBe(primary.instrument_id);
-      receipts.set(view.view_id, { sessionId: body.session_id, view });
-    })().catch((error: unknown) => { receiptErrors.push(error); }));
+      const next = await response.json() as VisualGrid;
+      const summary: Record<string, unknown> = {
+        viewId: next.view_id, gridId: next.grid_id, scopeId: next.time_axis.scope_id,
+        generation: next.generation, replace: next.replace, afterColumn: body.after_column,
+        nextAfter: next.next_after, receivedColumns: next.columns.length,
+      };
+      evidence.receipts.push(summary);
+      expect(next.generation).toBe(frame.generation);
+      expect(next.instrument_id).toBe(primary.instrument_id);
+      expect(next.view_id).toBeTruthy();
+      expect(receipts.has(next.view_id)).toBe(false);
+      if (!next.replace) {
+        if (!previous?.next_after) throw new Error('Incremental depth receipt without an observed base');
+        expect(body.after_column).toBe(previous.next_after);
+        for (const field of ['grid_id', 'clock_id', 'time_axis', 'start_ns', 'end_ns', 'now_ns',
+          'bucket_ns', 'rows', 'price_min', 'price_step', 'prices', 'next_after'] as const) {
+          expect(next[field]).toEqual(previous[field]);
+        }
+      }
+      const view = mergeVisualGrid(previous, next);
+      summary['mergedColumns'] = view.columns.length;
+      if (!next.replace) expect(view.columns).toEqual(previous!.columns);
+      receipts.set(view.view_id, view);
+      previous = view;
+    }).catch((error: unknown) => { receiptErrors.push(error); }));
   });
   await page.getByRole('navigation', { name: 'Task navigation', exact: true })
     .getByRole('button', { name: 'Market', exact: true }).click();
@@ -243,22 +288,49 @@ async function openDenseDepth(page: Page, createdDemo: () => Promise<Frame>) {
   await settings.getByRole('button', { name: /^Close .* settings$/ }).click();
   await expect(settings).toHaveCount(0);
   await expect(pane.getByRole('button', { name: 'Flow Lab', exact: true })).toBeEnabled();
-  await expect(pane.getByTestId('view-freeze')).toHaveAttribute('aria-pressed', 'false');
+  const freeze = pane.getByTestId('view-freeze');
+  await expect(freeze).toHaveAttribute('aria-pressed', 'false');
+  // Pausing replay does not pause chart publications. Exercise a real cursor refresh,
+  // then bind Freeze to the trusted click, not to a read before actionability checks.
+  const witness = await pane.evaluateHandle(element => {
+    const snapshot = () => {
+      const { viewId, drawnViewId, paintedViewId, presentedInstrument, presentedGeneration,
+        presentedSourceIdentity, startNs, endNs } = element.querySelector<HTMLElement>('[data-testid="market-charts"]')!.dataset;
+      return { viewId, drawnViewId, paintedViewId, presentedInstrument, presentedGeneration,
+        presentedSourceIdentity, startNs, endNs };
+    };
+    let input: DOMStringMap | undefined;
+    element.querySelector('[data-testid="view-freeze"]')!.addEventListener('click', event => {
+      if (event.isTrusted) input = snapshot();
+    }, { capture: true, passive: true, once: true });
+    return () => ({ input, current: snapshot() });
+  });
   await expect.poll(async () => {
     expect(receiptErrors).toEqual([]);
-    const painted = await chart.getAttribute('data-painted-view-id');
-    const receipt = receipts.get(painted ?? '');
-    const view = receipt?.view;
-    return receipt?.sessionId === frame.session_id && view?.generation === frame.generation
-      && view.instrument_id === primary.instrument_id
-      && await chart.getAttribute('data-view-id') === view.view_id
-      && await chart.getAttribute('data-start-ns') === view.start_ns
-      && await chart.getAttribute('data-end-ns') === view.end_ns;
+    const { current } = await witness.evaluate(read => read());
+    const receipt = receipts.get(current.paintedViewId ?? '');
+    const ready = receipt?.replace === false && current.viewId === receipt.view_id && current.drawnViewId === receipt.view_id
+      && current.startNs === receipt.start_ns && current.endNs === receipt.end_ns;
+    if (ready) evidence.ready = current;
+    return ready;
   }).toBe(true);
-  const view = receipts.get((await chart.getAttribute('data-painted-view-id'))!)!.view;
-  await pane.getByTestId('view-freeze').click();
-  await expect(pane.getByTestId('view-freeze')).toHaveAttribute('aria-pressed', 'true');
-  await expect(chart).toHaveAttribute('data-painted-view-id', view.view_id);
+  await freeze.click();
+  await expect(freeze).toHaveAttribute('aria-pressed', 'true');
+  const { input, current } = await witness.evaluate(read => read());
+  if (input) evidence.click = input;
+  evidence.frozen = current;
+  await witness.dispose();
+  await Promise.all(receiptReads);
+  expect(receiptErrors).toEqual([]);
+  const view = receipts.get(input?.['paintedViewId'] ?? '');
+  if (!view) throw new Error('No native receipt for the painted grid at the trusted Freeze click');
+  expect(view.replace).toBe(false);
+  expect(input).toEqual({
+    viewId: view.view_id, drawnViewId: view.view_id, paintedViewId: view.view_id,
+    presentedInstrument: primary.instrument_id, presentedGeneration: frame.generation,
+    presentedSourceIdentity: view.time_axis.source_identity, startNs: view.start_ns, endNs: view.end_ns,
+  });
+  expect(current).toEqual(input);
   expect(view.rows).toBe(128);
   expect(view.prices).toHaveLength(128);
   expect(new Set(view.prices).size).toBe(128);
@@ -318,9 +390,10 @@ async function openDenseDepth(page: Page, createdDemo: () => Promise<Frame>) {
   await expect(depth.locator('.lab-depth__selection')).toHaveCount(0);
   await expect(depth.locator('.lab-depth__coverage')).toContainText('48 observed samples');
   const price = depth.getByRole('combobox', { name: 'Depth evidence price', exact: true });
-  const choices = await samples.locator('option').evaluateAll(options => options.map(option => ({
+  const choices = await samples.locator('option').evaluateAll((options: HTMLOptionElement[]) => options.map(option => ({
     value: option.value, disabled: option.disabled, text: option.textContent!,
   })));
+  evidence.sampleCount = choices.filter(option => option.value !== '-1').length;
   expect(choices).toHaveLength(49);
   expect(choices[0]).toEqual({ value: '-1', disabled: false, text: 'No retained prior sample' });
   expect(choices.slice(1).every((option, index) => option.value === String(index)
@@ -385,8 +458,8 @@ async function assertNoReacquisition({
   expect(pageErrors).toEqual([]);
 }
 
-test('dense native depth retains all 48 samples with 128 exact prices per side and mounted selections', async ({ page, createdDemo }) => {
-  const state = await openDenseDepth(page, createdDemo);
+test('dense native depth retains all 48 samples with 128 exact prices per side and mounted selections', async ({ page, createdDemo, evidence }) => {
+  const state = await openDenseDepth(page, createdDemo, evidence);
   const { view, retained, depth, plot, samples, choices } = state;
   await plot.scrollIntoViewIfNeeded();
   await plot.press('Home');
@@ -395,8 +468,9 @@ test('dense native depth retains all 48 samples with 128 exact prices per side a
   await exactSample(depth, 0, view, retained[0]!);
   const mismatches: string[] = [];
   const prices = new Map(view.prices.map((value, index) => [value, index]));
+  evidence.samplesChecked = 0;
   for (const choice of choices.slice(1)) {
-    await samples.selectOption(choice.value);
+    if (choice.value !== '0') await samples.selectOption(choice.value);
     await expect(plot.locator(`[data-sample="${choice.value}"] .lab-depth__cell`)).toHaveCount(256);
     const observed = await depth.evaluate((section, sampleIndex) => {
       const plot = section.querySelector<HTMLElement>('.lab-depth__plot')!;
@@ -478,14 +552,15 @@ test('dense native depth retains all 48 samples with 128 exact prices per side a
         mismatches.push('24: selected visible cell is not the pointer hit target with a matching title');
       }
     }
+    evidence.samplesChecked++;
   }
   expect(mismatches).toEqual([]);
   await exactSample(depth, 47, view, retained[47]!);
   await assertNoReacquisition(state);
 });
 
-test('dense native depth keeps keyboard, wheel and resize navigation visible in narrow Split', async ({ page, createdDemo }) => {
-  const state = await openDenseDepth(page, createdDemo);
+test('dense native depth keeps keyboard, wheel and resize navigation visible in narrow Split', async ({ page, createdDemo, evidence }) => {
+  const state = await openDenseDepth(page, createdDemo, evidence);
   const { view, depth, plot, samples, price, dialog, lab } = state;
   await plot.scrollIntoViewIfNeeded();
   const extent = await plot.evaluate(element => element.scrollWidth);
@@ -543,7 +618,9 @@ test('dense native depth keeps keyboard, wheel and resize navigation visible in 
     await expect(samples).toHaveValue('0');
     await axisAndWindow(plot, 0, view.prices);
     await plot.hover({ position: { x: 150, y: 80 } });
-    await page.mouse.wheel(0, -10000);
+    // Don't send an upward wheel into an already exhausted scrollport. Chromium
+    // can latch that gesture to an ancestor and route the reversal there too.
+    if (await plot.evaluate(element => element.scrollTop > 0)) await page.mouse.wheel(0, -10000);
     await expect.poll(() => plot.evaluate(element => element.scrollTop)).toBe(0);
     const vertical = await plot.evaluate(element => element.scrollHeight - element.clientHeight);
     await page.mouse.wheel(0, 1000);
@@ -558,7 +635,7 @@ test('dense native depth keeps keyboard, wheel and resize navigation visible in 
   await price.selectOption('0');
   await expect(price).toHaveValue('0');
   await plot.hover({ position: { x: 150, y: 80 } });
-  await page.mouse.wheel(0, -10000);
+  if (await plot.evaluate(element => element.scrollTop > 0)) await page.mouse.wheel(0, -10000);
   await expect.poll(() => plot.evaluate(element => element.scrollTop)).toBe(0);
   const narrowVertical = await plot.evaluate(element => element.scrollHeight - element.clientHeight);
   expect(narrowVertical).toBeGreaterThan(0);
@@ -617,8 +694,8 @@ test('dense native depth keeps keyboard, wheel and resize navigation visible in 
   await assertNoReacquisition(state);
 });
 
-test('dense native depth row opens a dated grouped level investigation without reacquisition', async ({ page, createdDemo }) => {
-  const state = await openDenseDepth(page, createdDemo);
+test('dense native depth row opens a dated grouped level investigation without reacquisition', async ({ page, createdDemo, evidence }) => {
+  const state = await openDenseDepth(page, createdDemo, evidence);
   const { view, retained, frame, dialog, lab, depth, samples, price, primary } = state;
   const rowIndex = 64;
   const low = view.prices[rowIndex]!, high = addExact(low, view.price_step);
@@ -669,7 +746,7 @@ test('dense native depth row opens a dated grouped level investigation without r
   const age = (ns: bigint) => `${ns / 1_000_000_000n}.${(ns % 1_000_000_000n / 1_000_000n).toString().padStart(3, '0')}s`;
 
   await samples.selectOption(String(index));
-  const options = await price.locator('option').evaluateAll(nodes => nodes.map(node => ({
+  const options = await price.locator('option').evaluateAll((nodes: HTMLOptionElement[]) => nodes.map(node => ({
     value: node.value, text: node.textContent ?? '',
   })));
   const matching = options.filter(option => option.text === `[${low}, ${high}) ${primary.quote.ticker} · bid`
