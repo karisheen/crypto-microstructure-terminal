@@ -401,13 +401,16 @@ both the selected event and its pin. Staging a seek still requires **Seek**.
 
 [Context and pin limits](docs/live-display/reservoir.md#separate-native-context-and-replay-pins).
 
-**Save list / Restore list / Forget list** store only a version and exact
-favorite and monitor IDs in the browser. Restoring checks the entire list
-against current metadata. It never opens subscriptions or substitutes products.
+**Save list** stores only a version and exact favorite and monitored IDs in
+the browser. Saved watches never reconnect automatically. **Restore list**
+checks every saved monitored ID against current metadata before requesting
+replacement quote watches. It never substitutes products or changes the primary market.
+**Forget list** removes the saved IDs without stopping current watches.
+
 **Refresh listings → Refresh and reconnect** refreshes one venue after the
 other live owners close. Success retains the eligible primary and resets to
-starter watches. Failure leaves the session disconnected. Neither operation
-extends the deadline or changes acquisition rights.
+starter watches. Failure leaves the session disconnected. Neither Restore
+nor Refresh extends the deadline or changes acquisition rights.
 
 [Selection, saved lists and refresh](docs/live-display/README.md#select-monitor-and-inspect).
 

@@ -418,7 +418,7 @@ alone would not identify participants or hidden liquidity.
 
 **Compare synthetic paths** is a separate teaching
 exercise, not BTC or live evidence: at a synthetic bid of 100, both paths
-start and end with 10 lots and observe eight sells at the bid. Dense dated
+start and end with 10 lots and show one sale of eight lots at the bid. Dense dated
 observations distinguish the authored **10 → 2 → 10** after-sale and
 **10 → 18 → 10** before-sale displayed sequences; **Samples only** omits
 their intermediate observations, leaving identical observed endpoints and
